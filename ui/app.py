@@ -27,8 +27,10 @@ from google.genai import types  # noqa: E402
 from agent.agent import plan_month_workflow  # noqa: E402
 from agent.chat import chat_agent  # noqa: E402
 from agent.config import SETTINGS  # noqa: E402
-from agent.tools import apply_field_input, nearby_referrals  # noqa: E402
+from agent.tools import apply_field_input, nearby_referrals, score_tracts  # noqa: E402
 
+from .budget import budget_csv, compute_budget, depot_from_tracts  # noqa: E402
+from .funding import funding_report  # noqa: E402
 from .materials import poster_pages, posters, selection_analysis, site_briefs  # noqa: E402
 
 app = FastAPI(title="Van Planner — Cook County Mobile Screening")
@@ -71,6 +73,11 @@ class ConfirmNoteRequest(BaseModel):
 
 class ApproveRequest(BaseModel):
     plan_choice: str = "plan_a"
+
+
+class BudgetRequest(BaseModel):
+    assumptions: dict[str, Any] = {}
+    poster_pages_count: int | None = None
 
 
 class ChatRequest(BaseModel):
@@ -283,6 +290,8 @@ async def approve_plan(req: ApproveRequest) -> dict[str, Any]:
         "what_we_could_not_tell_you": WHAT_WE_COULD_NOT_TELL_YOU,
     }
     SESSION_STATE["approved_plan"] = approved
+    pages = poster_pages(approved, plan)
+    budget = _budget({}, sum(len(p["languages"]) for p in pages))
     return {
         "status": "approved",
         "approved_plan": approved,
@@ -290,9 +299,36 @@ async def approve_plan(req: ApproveRequest) -> dict[str, Any]:
             "selection_analysis": selection_analysis(approved, plan),
             "posters": posters(approved, plan),
             "site_briefs": site_briefs(approved, plan),
+            "funding": _funding(budget),
         },
-        "poster_pages": poster_pages(approved, plan),
+        "poster_pages": pages,
+        "budget": budget,
     }
+
+
+def _budget(assumptions: dict[str, Any], poster_pages_count: int) -> dict[str, Any]:
+    fips = SESSION_STATE.get("county_fips") or SETTINGS.county_fips
+    depot = depot_from_tracts(score_tracts(fips).get("tracts", []))
+    return compute_budget(SESSION_STATE["approved_plan"], SESSION_STATE["plan"], depot,
+                          poster_pages_count, assumptions)
+
+
+def _funding(budget: dict[str, Any]) -> str:
+    fips = SESSION_STATE.get("county_fips") or SETTINGS.county_fips
+    return funding_report(SESSION_STATE["approved_plan"], SESSION_STATE["plan"],
+                          score_tracts(fips).get("tracts", []), fips, budget)
+
+
+@app.post("/api/budget")
+async def update_budget(req: BudgetRequest) -> dict[str, Any]:
+    """Recompute the budget estimate with the user's own assumptions."""
+    if not SESSION_STATE.get("approved_plan"):
+        return {"status": "error", "message": "Approve a plan first."}
+    count = req.poster_pages_count
+    if count is None:
+        count = sum(len(p["languages"]) for p in poster_pages(SESSION_STATE["approved_plan"], SESSION_STATE["plan"]))
+    budget = _budget(req.assumptions, max(0, count))
+    return {"status": "ok", "budget": budget, "report": _funding(budget), "csv": budget_csv(budget)}
 
 
 if __name__ == "__main__":

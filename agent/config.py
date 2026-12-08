@@ -29,7 +29,10 @@ class Settings:
     use_mock_data: bool = os.getenv("USE_MOCK_DATA", "0") == "1"
 
     # Ethical & statistical thresholds
-    equity_disparity_floor: float = 0.80  # Federal 4/5ths benchmark
+    # Audit tolerance: a group's share near the stops may differ from its share of the county's
+    # highest-need neighborhoods by up to this many percentage points before the check flags it.
+    audit_tolerance_pts: float = 10.0
+    audit_need_baseline_share: float = 0.10  # top 10% of neighborhoods by need score
     tie_score_delta: float = 0.02         # Fallback if _crude95ci not loaded
     min_spacing_floor_km: float = 2.5     # Scaled up by county median safety-net distance
     trend_z_threshold: float = 1.5        # Trailing 8-week mean + 1.5 SD

@@ -21,7 +21,7 @@
     .md th { color:#475569; font-weight:600; }
     .bubble-user { background:#0f172a; color:#fff; }
     .bubble-bot { background:#fff; border:1px solid #e2e8f0; }
-    @media print { header, nav, #noticesSection, #comparison, #nextStep, #details, .leaflet-container, #planCards, #posterTools, section:has(#map) { display:none !important; } }
+    @media print { header, nav, #noticesSection, #comparison, #nextStep, #details, .leaflet-container, #planCards, #posterTools, #budgetTools, section:has(#map) { display:none !important; } }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans">
@@ -51,7 +51,7 @@
       <ol class="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3 text-left max-w-3xl mx-auto text-sm">
         <li class="p-3 rounded border border-slate-200"><b class="text-teal-700">1. Compare</b><br/><span class="text-slate-600">Two plans side by side, on a map.</span></li>
         <li class="p-3 rounded border border-slate-200"><b class="text-teal-700">2. Discuss or adjust</b><br/><span class="text-slate-600">Dig into the why, or add local knowledge.</span></li>
-        <li class="p-3 rounded border border-slate-200"><b class="text-teal-700">3. Approve</b><br/><span class="text-slate-600">Get the report, bilingual flyers and van briefs.</span></li>
+        <li class="p-3 rounded border border-slate-200"><b class="text-teal-700">3. Approve</b><br/><span class="text-slate-600">Get the report, bilingual flyers, van briefs and a funding report.</span></li>
       </ol>
       <p id="loadingMsg" class="hidden mt-6 text-sm text-teal-700 font-medium">Scoring every census tract in the county… this takes a few seconds.</p>
       <p id="errorMsg" class="hidden mt-6 text-sm text-red-700"></p>
@@ -69,9 +69,9 @@
       </nav>
 
       <!-- Notices -->
-      <section id="noticesSection" class="hidden">
-        <h2 class="text-sm font-bold text-slate-800 mb-2">Before you decide</h2>
-        <div id="notices" class="grid grid-cols-1 md:grid-cols-3 gap-3"></div>
+      <section id="noticesSection" class="hidden rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 shadow-sm">
+        <h2 class="text-sm font-bold text-sky-900">Good to know</h2>
+        <ul id="notices" class="mt-2 space-y-2"></ul>
       </section>
 
       <!-- Comparison line -->
@@ -113,7 +113,7 @@
           </div>
           <div class="rounded-lg border border-slate-200 p-4 flex flex-col">
             <h3 class="text-sm font-semibold text-slate-800">Ready to go</h3>
-            <p id="approveHint" class="text-xs text-slate-600 mt-1 flex-1">Choose Plan A or Plan B above, then approve it to create the selection analysis, English/Spanish posters, and a brief for each van stop.</p>
+            <p id="approveHint" class="text-xs text-slate-600 mt-1 flex-1">Choose Plan A or Plan B above, then approve it to create the selection analysis, English/Spanish posters, a brief for each van stop, and a funding accountability report.</p>
             <button id="approveBtn" onclick="approvePlan()" disabled
               class="mt-3 w-full text-sm font-semibold py-2 rounded text-white bg-teal-600 hover:bg-teal-500 disabled:bg-slate-300 disabled:cursor-not-allowed">
               Choose a plan first
@@ -199,6 +199,7 @@
             <button data-deliv="selection_analysis" onclick="showDeliverable('selection_analysis')" class="deliv-tab px-3 py-1.5 rounded">1 · Selection analysis</button>
             <button data-deliv="posters" onclick="showDeliverable('posters')" class="deliv-tab px-3 py-1.5 rounded">2 · Posters (EN/ES)</button>
             <button data-deliv="site_briefs" onclick="showDeliverable('site_briefs')" class="deliv-tab px-3 py-1.5 rounded">3 · Van site briefs</button>
+            <button data-deliv="funding" onclick="showDeliverable('funding')" class="deliv-tab px-3 py-1.5 rounded">4 · Funding report</button>
             <button onclick="copyDeliverable()" class="px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50">Copy</button>
             <button onclick="window.print()" class="px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50">Print</button>
           </div>
@@ -218,6 +219,46 @@
           </label>
           <p class="text-[11px] text-teal-700">Leave time or spot blank to print a write-in line. In the print dialog, choose <b>Save as PDF</b>.</p>
         </div>
+        <div id="budgetTools" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-4 space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 class="text-sm font-bold text-amber-900">Funding accountability report</h3>
+              <p class="text-xs text-amber-800">For a grant report or funder: did the van go where the need was? Need against the county, the convenient alternatives, and the independent audit.</p>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <button onclick="exportBudgetPdf()" class="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-semibold hover:bg-slate-700">Export report (PDF)</button>
+              <button onclick="downloadBudgetCsv()" class="px-3 py-2 rounded-md border border-slate-300 bg-white text-xs font-semibold hover:bg-slate-50">Download cost spreadsheet (CSV)</button>
+            </div>
+          </div>
+          <details class="bg-white/60 rounded-md border border-amber-100 p-3">
+          <summary class="cursor-pointer text-xs font-semibold text-amber-900">Adjust the cost estimate in the appendix</summary>
+          <div class="space-y-3 mt-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs text-amber-800">Wages, benefits and mileage come from cited BLS and IRS figures. The rest are assumptions: replace them with your own numbers.</p>
+            <button onclick="updateBudget()" id="budgetUpdateBtn" class="px-3 py-2 rounded-md bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700">Update estimate</button>
+          </div>
+          <div class="grid sm:grid-cols-3 gap-3 text-xs">
+            <fieldset class="bg-white rounded-md border border-amber-100 p-3 space-y-1.5">
+              <legend class="font-semibold text-slate-700 px-1">Crew each Saturday</legend>
+              <div id="bCrew" class="space-y-1.5"></div>
+            </fieldset>
+            <fieldset class="bg-white rounded-md border border-amber-100 p-3 space-y-1.5">
+              <legend class="font-semibold text-slate-700 px-1">Hours and costs</legend>
+              <div id="bCosts" class="space-y-1.5"></div>
+            </fieldset>
+            <fieldset class="bg-white rounded-md border border-amber-100 p-3 space-y-1.5">
+              <legend class="font-semibold text-slate-700 px-1">People screened per Saturday</legend>
+              <div id="bTurnout" class="space-y-1.5"></div>
+              <p class="text-[11px] text-slate-500 pt-1">No past turnout data yet, so the report shows a range.</p>
+            </fieldset>
+          </div>
+          <fieldset class="bg-white rounded-md border border-amber-100 p-3">
+            <legend class="font-semibold text-slate-700 px-1 text-xs">Round-trip miles to each stop (estimated; type real miles if you know them)</legend>
+            <div id="bMiles" class="grid sm:grid-cols-2 gap-1.5 text-xs"></div>
+          </fieldset>
+          </div>
+          </details>
+        </div>
         <div id="deliverableContent" class="md text-sm text-slate-700 leading-relaxed"></div>
       </section>
     </div>
@@ -227,6 +268,7 @@
     let currentData = null;
     let currentDeliverables = null;
     let posterPages = [];
+    let budgetData = null, budgetCsv = '';
     let activeDeliverable = 'selection_analysis';
     let activeMapPlan = 'a';
     let chosenPlan = null;
@@ -241,6 +283,13 @@
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
     const markersLayer = L.layerGroup().addTo(map);
     const markerById = {};
+    let mapBounds = null;
+    // The map box changes size when the results appear, the page reflows or the window is resized.
+    // Leaflet only measures itself on request, so re-measure and re-fit whenever the box changes.
+    new ResizeObserver(() => {
+      map.invalidateSize();
+      if (mapBounds) map.fitBounds(mapBounds, { padding: [40, 40], maxZoom: 12 });
+    }).observe(document.getElementById('map'));
 
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString());
@@ -298,21 +347,17 @@
       const notices = currentData.escalation?.notices || [];
       const section = document.getElementById('noticesSection');
       section.classList.toggle('hidden', notices.length === 0);
-      const style = {
-        review: { box: 'bg-amber-50 border-amber-300', tag: 'bg-amber-200 text-amber-900', label: 'Worth a look' },
-        info: { box: 'bg-sky-50 border-sky-200', tag: 'bg-sky-200 text-sky-900', label: 'Good to know' },
+      const links = {
+        close_call: ['summary', 'See the close calls'],
+        seasonal: ['checked', 'How seasonal timing works'],
+        audit: ['checked', 'See the independent check'],
       };
       document.getElementById('notices').innerHTML = notices.map(n => {
-        const s = style[n.level] || style.info;
-        const link = n.kind === 'close_call' ? `<button onclick="openTab('summary')" class="mt-2 text-xs font-semibold underline">See the close calls</button>`
-                   : n.kind === 'seasonal' ? `<button onclick="openTab('checked')" class="mt-2 text-xs font-semibold underline">How seasonal timing works</button>` : '';
-        return `<div class="rounded-lg border p-3 ${s.box}">
-          <span class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded ${s.tag}">${s.label}</span>
-          <h3 class="mt-1.5 text-sm font-semibold text-slate-900">${esc(n.title)}</h3>
-          <p class="mt-1 text-xs text-slate-700">${esc(n.detail)}</p>
-          ${n.action ? `<p class="mt-1 text-xs text-slate-900"><b>What to do:</b> ${esc(n.action)}</p>` : ''}
-          ${link}
-        </div>`;
+        const l = links[n.kind];
+        const link = l ? ` <button onclick="openTab('${l[0]}')" class="font-semibold text-sky-800 underline whitespace-nowrap">${l[1]}</button>` : '';
+        const flag = n.level === 'review' ? '<span class="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 mr-1">Worth a look</span>' : '';
+        return `<li class="flex gap-2 text-xs text-slate-700"><span class="text-sky-500 mt-0.5">●</span>
+          <span>${flag}<b class="text-slate-900">${esc(n.title)}.</b> ${esc(n.summary || n.action || n.detail)}${link}</span></li>`;
       }).join('');
     }
 
@@ -420,7 +465,9 @@
           .addTo(markersLayer);
         markerById[s.geo_id] = m;
       });
-      if (coords.length) map.fitBounds(coords, { padding: [40, 40], maxZoom: 12 });
+      mapBounds = coords.length ? coords : null;
+      map.invalidateSize();
+      if (mapBounds) map.fitBounds(mapBounds, { padding: [40, 40], maxZoom: 12 });
     }
 
     function openTab(name, scroll = true) {
@@ -451,7 +498,7 @@
           <table class="w-full text-xs mt-2"><thead><tr class="text-slate-500 text-left"><th class="py-1">Saturday</th><th>Neighborhood</th><th>Need</th><th>Main reason</th></tr></thead><tbody>
           ${p.stops.map(s => `<tr class="border-t border-slate-100 align-top"><td class="py-1.5 pr-2 whitespace-nowrap">${niceDate(s.date)}</td><td class="pr-2 font-medium">${esc(s.neighborhood)}</td><td class="pr-2 whitespace-nowrap">#${fmt(s.county_rank)} <span class="text-slate-400">(${pctWords(s.county_rank, total)})</span></td><td>${esc((s.why_selected || [])[0] || '')}</td></tr>`).join('')}
           </tbody></table>
-          <p class="text-xs text-slate-500 mt-2"><b>Next in line:</b> ${(p.runners_up || []).slice(0, 4).map(r => `${esc(r.neighborhood)} <span class="text-slate-400">(${esc(r.reason_code === 'spacing' ? 'too close to another stop' : r.reason_code === 'fairness_revision' ? 'swapped out by the fairness check' : 'just below the cut')})</span>`).join(', ') || 'none'}</p>
+          <p class="text-xs text-slate-500 mt-2"><b>Next in line:</b> ${(p.runners_up || []).slice(0, 4).map(r => `${esc(r.neighborhood)} <span class="text-slate-400">(${esc(r.reason_code === 'spacing' ? 'too close to another stop' : 'just below the cut')})</span>`).join(', ') || 'none'}</p>
         </div>`;
       };
       document.querySelector('[data-panel="summary"]').innerHTML = `
@@ -502,8 +549,13 @@
 
     function renderChecked() {
       const plan = currentData.plan, seasonal = plan.seasonal || {};
-      const revs = currentData.revision_history || [];
       const audit = currentData.audit || {};
+      const auditLine = ['a', 'b'].map(k => {
+        const r = audit['plan_' + k + '_audit'];
+        if (!r) return '';
+        return `<li><b>Plan ${k.toUpperCase()}:</b> ${r.audit_passed ? 'follows where need is' : 'worth a look: differs from where need is'}</li>`;
+      }).join('');
+      const ctx = (audit.plan_a_audit || {}).county_context || '';
       const viruses = seasonal.viruses || {};
       const pillar = (pct, color, title, items) => `<div class="rounded-lg border border-slate-200 p-3" style="border-top:4px solid ${color}">
           <div class="flex items-baseline justify-between"><h4 class="text-sm font-semibold text-slate-900">${title}</h4><span class="text-lg font-bold" style="color:${color}">${pct}%</span></div>
@@ -535,7 +587,7 @@
           <div>
             <h3 class="text-sm font-semibold text-slate-900">3. How we audit the decision</h3>
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-2 text-xs text-slate-700">
-              ${card('Independent fairness check', `A separate reviewer, using Census data the planner never sees, compares who lives in the chosen neighborhoods with the whole county, using the federal four-fifths rule. ${audit.any_disparity_flagged ? `This month it noted the mix differs from the county, which is expected when four stops target the highest-need places. It asked for ${Math.max(0, revs.length - 1)} revision(s), then kept the plan with a note.` : 'This month it found no issue.'}`)}
+              ${card('Independent check', `A separate reviewer, using Census data the planner never sees, checks whether the people near the stops match the people in the county's highest-need neighborhoods. A match means the plan followed need, not a proxy for something else. <b>It reports; it never changes the plan.</b><ul class="mt-2 space-y-0.5">${auditLine}</ul>${ctx ? `<p class="mt-2 text-slate-500">${esc(ctx)}</p>` : ''}<p class="mt-1 text-slate-500">Full numbers are in the funding report after you approve.</p>`)}
               ${card('Scale check', 'Every number is tagged with where it comes from: one neighborhood, several counties, or a 12 km air grid. Only neighborhood-level data can rank neighborhoods.')}
               ${card('Margin of error', `Health numbers are model estimates. When a runner-up scores within ${0.02} of a chosen stop, it's flagged as a close call for you to decide.`)}
             </div>
@@ -660,6 +712,8 @@
         currentDeliverables = data.deliverables;
         posterPages = data.poster_pages || [];
         renderPosterTools();
+        budgetData = data.budget || null; budgetCsv = '';
+        renderBudgetTools();
         setStep(3);
         document.getElementById('delivTitle').textContent = `Plan ${chosenPlan.toUpperCase()} approved: your materials`;
         document.getElementById('delivSub').textContent = 'Every number comes from the approved plan. Fill in times and exact spots before printing.';
@@ -703,6 +757,103 @@
       document.querySelectorAll('.deliv-tab').forEach(b => b.className = 'deliv-tab px-3 py-1.5 rounded ' + (b.dataset.deliv === key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'));
       document.getElementById('deliverableContent').innerHTML = mdToHtml(currentDeliverables[key] || '');
       document.getElementById('posterTools').classList.toggle('hidden', key !== 'posters' || !posterPages.length);
+      document.getElementById('budgetTools').classList.toggle('hidden', key !== 'funding' || !budgetData);
+    }
+
+    const bField = (id, label, value, step = '1') =>
+      `<label class="flex items-center justify-between gap-2"><span class="text-slate-600">${label}</span>
+        <input id="${id}" type="number" min="0" step="${step}" value="${value}" class="w-20 border border-slate-300 rounded px-2 py-1 text-right"></label>`;
+
+    function renderBudgetTools() {
+      if (!budgetData) return;
+      const a = budgetData.assumptions, w = budgetData.rates.wages;
+      document.getElementById('bCrew').innerHTML = Object.keys(w).map(r =>
+        bField('bCrew_' + r, `${esc(w[r].label)} <span class="text-slate-400">$${w[r].hourly.toFixed(2)}/hr</span>`, a.crew[r] ?? 0)).join('');
+      document.getElementById('bCosts').innerHTML = [
+        bField('bOpen', 'Open hours', a.open_hours, '0.5'),
+        bField('bSetup', 'Setup + travel hours', a.setup_travel_hours, '0.5'),
+        bField('bSupplies', 'Supplies per person ($)', a.supplies_per_person, '0.5'),
+        bField('bFixed', 'Site & equipment per Saturday ($)', a.fixed_per_saturday, '10'),
+        bField('bPrint', 'Print cost per page ($)', a.print_per_page, '0.05'),
+        bField('bCopies', 'Copies of each poster', a.copies_per_poster),
+      ].join('');
+      document.getElementById('bTurnout').innerHTML = ['low', 'likely', 'high'].map(k =>
+        bField('bTurn_' + k, k[0].toUpperCase() + k.slice(1), a.turnout[k])).join('');
+      document.getElementById('bMiles').innerHTML = budgetData.chosen.per_stop.map(p =>
+        `<label class="flex items-center justify-between gap-2"><span class="text-slate-600">${esc(p.date)} · ${esc(p.place)}</span>
+          <input data-geo="${esc(p.geo_id)}" type="number" min="0" step="1" value="${p.round_trip_miles ?? ''}" class="bMile w-20 border border-slate-300 rounded px-2 py-1 text-right"></label>`).join('');
+    }
+
+    function readBudgetAssumptions() {
+      const num = (id) => parseFloat(document.getElementById(id).value) || 0;
+      const a = budgetData.assumptions, miles = {};
+      document.querySelectorAll('.bMile').forEach(el => {
+        const stop = budgetData.chosen.per_stop.find(p => p.geo_id === el.dataset.geo);
+        const v = parseFloat(el.value);
+        // Only send miles the user actually changed, so untouched stops stay marked as estimates.
+        if (!isNaN(v) && (a.miles[el.dataset.geo] !== undefined || !stop || v !== stop.round_trip_miles)) miles[el.dataset.geo] = v;
+      });
+      return {
+        crew: Object.fromEntries(Object.keys(budgetData.rates.wages).map(r => [r, num('bCrew_' + r)])),
+        open_hours: num('bOpen'), setup_travel_hours: num('bSetup'), supplies_per_person: num('bSupplies'),
+        fixed_per_saturday: num('bFixed'), print_per_page: num('bPrint'), copies_per_poster: num('bCopies'),
+        turnout: { low: num('bTurn_low'), likely: num('bTurn_likely'), high: num('bTurn_high') },
+        miles,
+      };
+    }
+
+    async function updateBudget() {
+      if (!budgetData) return;
+      const btn = document.getElementById('budgetUpdateBtn');
+      btn.disabled = true; btn.textContent = 'Updating…';
+      try {
+        const pages = posterPages.reduce((t, p) => t + posterLangs(p).length, 0);
+        const res = await fetch('/api/budget', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ assumptions: readBudgetAssumptions(), poster_pages_count: pages }) });
+        const data = await res.json();
+        if (data.status !== 'ok') return;
+        budgetData = data.budget; budgetCsv = data.csv;
+        currentDeliverables.funding = data.report;
+        renderBudgetTools();
+        showDeliverable('funding');
+      } finally { btn.disabled = false; btn.textContent = 'Update estimate'; }
+    }
+
+    async function downloadBudgetCsv() {
+      if (!budgetCsv) await updateBudget();
+      const blob = new Blob([budgetCsv], { type: 'text/csv' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `van-budget-${(budgetData.month_name || 'plan').replace(/\s+/g, '-').toLowerCase()}.csv`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+
+    const REPORT_CSS = `
+      @page { size: letter; margin: .6in; }
+      body { font-family: "Helvetica Neue", Arial, sans-serif; color: #0f172a; font-size: 10.5pt; line-height: 1.45; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      h1 { font-size: 19pt; margin: 0 0 6pt; padding-bottom: 6pt; border-bottom: 4pt solid #f59e0b; }
+      h2 { font-size: 13pt; margin: 16pt 0 5pt; color: #0f766e; break-after: avoid; }
+      p { margin: 5pt 0; } ul { margin: 5pt 0 5pt 16pt; padding: 0; } li { margin: 2pt 0; }
+      table { width: 100%; border-collapse: collapse; margin: 6pt 0; font-size: 9.5pt; break-inside: avoid; }
+      th { background: #0f766e; color: #fff; text-align: left; padding: 4pt 6pt; }
+      td { border-bottom: 1px solid #e2e8f0; padding: 4pt 6pt; }
+      tr:nth-child(even) td { background: #f8fafc; }
+      .stamp { display: inline-block; background: #fef3c7; color: #92400e; font-weight: 700; font-size: 9pt; padding: 2pt 8pt; border-radius: 10pt; margin-bottom: 8pt; }
+    `;
+
+    function exportBudgetPdf() {
+      if (!currentDeliverables || !currentDeliverables.funding) return;
+      const doc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Funding accountability report</title><style>${REPORT_CSS}</style></head>
+        <body><div class="stamp">${esc(budgetData?.plan_label || '')} · ${esc(budgetData?.month_name || '')}</div>${mdToHtml(currentDeliverables.funding)}</body></html>`;
+      let frame = document.getElementById('reportFrame');
+      if (frame) frame.remove();
+      frame = document.createElement('iframe');
+      frame.id = 'reportFrame';
+      frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+      document.body.appendChild(frame);
+      frame.onload = () => setTimeout(() => { frame.contentWindow.focus(); frame.contentWindow.print(); }, 300);
+      frame.srcdoc = doc;
     }
 
     function renderPosterTools() {

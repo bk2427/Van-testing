@@ -349,7 +349,6 @@ def build_schedules(
     blocked_dates = {n["date"] for n in notes if n.get("rule_type") == "logistics" and n.get("date")}
     # A confirmed "low turnout" note lowers priority the same way an explicit penalty does.
     penalties: dict[str, float] = {}
-    auto_revised = {n["geo_id"] for n in notes if str(n.get("note_text", "")).startswith("Auto-revision") and n.get("geo_id")}
     for n in notes:
         if n.get("rule_type") in ("penalize", "low_turnout") and n.get("geo_id"):
             penalties[n["geo_id"]] = penalties.get(n["geo_id"], 0.0) + float(n.get("penalty", 0.15))
@@ -372,7 +371,6 @@ def build_schedules(
         skipped: list[dict[str, Any]] = []
         for rank_idx, c in enumerate(candidates, start=1):
             if len(chosen) >= len(dates):
-                revised = c["geo_id"] in auto_revised and c["need_score"] >= min((x["need_score"] for x in chosen), default=0)
                 skipped.append({
                     "rank": rank_idx,
                     "geo_id": c["geo_id"],
@@ -384,13 +382,8 @@ def build_schedules(
                     "nearest_site_name": c.get("nearest_site_name"),
                     "centroid_lat": c.get("centroid_lat"),
                     "centroid_lon": c.get("centroid_lon"),
-                    "reason_code": "fairness_revision" if revised else "rank",
-                    "why_not_selected": (
-                        "Would have made the cut, but the fairness check asked the planner to try a different neighborhood "
-                        "in its place this month."
-                        if revised
-                        else f"Ranked #{rank_idx} in this plan's order; only {len(dates)} Saturdays are available."
-                    ),
+                    "reason_code": "rank",
+                    "why_not_selected": f"Ranked #{rank_idx} in this plan's order; only {len(dates)} Saturdays are available.",
                 })
                 continue
             lat, lon = c.get("centroid_lat"), c.get("centroid_lon")
@@ -746,44 +739,92 @@ def apply_field_input(
     return restatement
 
 
-def equity_audit(plan_stops: list[dict[str, Any]], county_fips: str | None = None) -> dict[str, Any]:
-    """AUDITOR ONLY: Join plan stops to ACS demographics and check the 0.80 disparity ratio."""
-    acs = fetch_acs_demographics(county_fips)
-    acs_map = {r["geo_id"]: r for r in acs}
+AUDIT_GROUPS = {"white_pop": "White", "black_pop": "Black", "hispanic_pop": "Hispanic or Latino", "asian_pop": "Asian"}
 
-    groups = ["white_pop", "black_pop", "hispanic_pop", "asian_pop"]
-    county_tot = sum(r.get("total_pop", 0) for r in acs) or 1
-    county_shares = {g: sum(r.get(g, 0) for r in acs) / county_tot for g in groups}
 
-    plan_rows = [acs_map[s["geo_id"]] for s in plan_stops if s["geo_id"] in acs_map]
-    plan_tot = sum(r.get("total_pop", 0) for r in plan_rows) or 1
-    plan_shares = {g: sum(r.get(g, 0) for r in plan_rows) / plan_tot for g in groups}
+def _group_shares(rows: list[dict[str, Any]]) -> tuple[int, dict[str, float]]:
+    total = sum(r.get("total_pop", 0) or 0 for r in rows)
+    return total, {g: (sum(r.get(g, 0) or 0 for r in rows) / total if total else 0.0) for g in AUDIT_GROUPS}
 
-    comparison = {}
-    flags = []
-    for g in groups:
-        c_sh = county_shares[g]
-        p_sh = plan_shares[g]
-        ratio = round(p_sh / c_sh, 2) if c_sh > 0 else None
-        underrepresented = ratio is not None and c_sh >= 0.05 and ratio < SETTINGS.equity_disparity_floor
-        comparison[g] = {
-            "plan_share_pct": round(p_sh * 100, 1),
-            "county_share_pct": round(c_sh * 100, 1),
-            "representation_ratio": ratio,
-            "below_0_80_threshold": underrepresented,
+
+def equity_audit(plan_stops: list[dict[str, Any]], county_fips: str | None = None,
+                 need_baseline_geo_ids: list[str] | None = None) -> dict[str, Any]:
+    """AUDITOR ONLY: did the plan land where the need is, or on a proxy for something else?
+
+    Joins the chosen neighborhoods to ACS demographics (which the planner never sees) and compares
+    the mix of residents with the mix in the county's highest-need neighborhoods. A need-targeting
+    plan is expected to differ from the county as a whole, so that comparison is reported as
+    context, not as a failure. Report-only: the result never changes the plan.
+    """
+    fips = county_fips or SETTINGS.county_fips
+    acs_map = {r["geo_id"]: r for r in fetch_acs_demographics(fips)}
+
+    if need_baseline_geo_ids is None:
+        tracts = score_tracts(fips)["tracts"]
+        n = max(len(plan_stops) * 2, round(len(tracts) * SETTINGS.audit_need_baseline_share))
+        need_baseline_geo_ids = [t["geo_id"] for t in sorted(tracts, key=lambda t: t.get("need_score") or 0, reverse=True)[:n]]
+
+    plan_tot, plan_sh = _group_shares([acs_map[s["geo_id"]] for s in plan_stops if s["geo_id"] in acs_map])
+    need_tot, need_sh = _group_shares([acs_map[g] for g in need_baseline_geo_ids if g in acs_map])
+    county_tot, county_sh = _group_shares(list(acs_map.values()))
+
+    if not plan_tot or not need_tot:
+        return {
+            "scale": "census_tract (ACS 5-year Public Domain, Auditor-only)",
+            "status": "no_data", "audit_passed": True, "disparity_flags": [], "group_comparison": {},
+            "verdict": "Census demographic data was not available for these neighborhoods, so the check could not run.",
         }
-        if underrepresented:
+
+    tol = SETTINGS.audit_tolerance_pts
+    comparison, flags = {}, []
+    for g, label in AUDIT_GROUPS.items():
+        p_pct, n_pct, c_pct = plan_sh[g] * 100, need_sh[g] * 100, county_sh[g] * 100
+        gap = p_pct - n_pct
+        flagged = abs(gap) > tol and max(p_pct, n_pct) >= 5.0
+        comparison[g] = {
+            "label": label,
+            "plan_share_pct": round(p_pct, 1),
+            "need_share_pct": round(n_pct, 1),
+            "county_share_pct": round(c_pct, 1),
+            "gap_vs_need_pts": round(gap, 1),
+            "flagged": flagged,
+        }
+        if flagged:
             flags.append(
-                f"{g.replace('_pop', '').title()} residents are {round(p_sh*100,1)}% of plan population vs. "
-                f"{round(c_sh*100,1)}% of county baseline (ratio {ratio} < 0.80)."
+                f"{label} residents are {p_pct:.1f}% of people near the stops but {n_pct:.1f}% of people in the county's "
+                f"highest-need neighborhoods ({'+' if gap > 0 else ''}{gap:.1f} points, beyond the {tol:g}-point tolerance)."
             )
 
+    # Plain-language context on how need itself is distributed compared with the county.
+    higher = [c["label"] for c in comparison.values() if c["need_share_pct"] - c["county_share_pct"] >= 5]
+    lower = [c["label"] for c in comparison.values() if c["county_share_pct"] - c["need_share_pct"] >= 5]
+    if higher or lower:
+        parts = []
+        if higher:
+            parts.append(f"more {' and '.join(higher)}")
+        if lower:
+            parts.append(f"less {' and '.join(lower)}")
+        context = (f"Need in this county is concentrated in neighborhoods that are {' and '.join(parts)} than the county overall, "
+                   "so a plan that follows need will be too. That difference reflects where need is, not a choice to target any group.")
+    else:
+        context = "The county's highest-need neighborhoods have a similar mix of residents to the county overall."
+
+    passed = not flags
     return {
         "scale": "census_tract (ACS 5-year Public Domain, Auditor-only)",
+        "status": "ok",
+        "baseline": f"the county's {len(need_baseline_geo_ids)} highest-need neighborhoods",
+        "baseline_size": len(need_baseline_geo_ids),
+        "tolerance_pts": tol,
         "plan_total_population": plan_tot,
         "group_comparison": comparison,
         "disparity_flags": flags,
-        "audit_passed": len(flags) == 0,
+        "audit_passed": passed,
+        "verdict": ("The plan follows where need is: the mix of people near the stops matches the county's highest-need "
+                    f"neighborhoods within {tol:g} percentage points for every group."
+                    if passed else
+                    "Worth a look: the mix of people near the stops differs from where need is concentrated in the county."),
+        "county_context": context,
     }
 
 

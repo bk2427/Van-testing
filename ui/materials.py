@@ -143,16 +143,14 @@ def selection_analysis(approved: dict[str, Any], plan: dict[str, Any]) -> str:
         "which stop goes on the historically busiest Saturday. Because that data covers several counties, it never decides which neighborhoods are chosen."
     )
     audit = approved.get("audit") or {}
-    revs = approved.get("revision_history") or []
     if audit:
-        passed = not audit.get("any_disparity_flagged")
+        key = "plan_b_audit" if approved.get("selected_plan_key") == "plan_b_reach_weighted" else "plan_a_audit"
+        res = audit.get(key) or {}
         out.append(
-            "**Independent fairness check.** A separate reviewer, using Census data the planner never sees, compared who lives in these "
-            "neighborhoods with the county as a whole. "
-            + ("It found no group under-represented by more than the federal four-fifths benchmark."
-               if passed else
-               f"It found the mix of residents differs from the county by more than the four-fifths benchmark, which is expected when four stops "
-               f"target the highest-need places. It asked for {max(0, len(revs) - 1)} revision(s) before accepting the plan with a note.")
+            "**Independent check (report-only).** A separate reviewer, using Census data the planner never sees, checked whether the "
+            "people near these stops match the people in the county's highest-need neighborhoods, which is how you tell a plan "
+            "that follows need from one that follows a proxy. It cannot change the plan: race is checked after the fact, never used to choose. "
+            + (res.get("verdict") or "") + " " + (res.get("county_context") or "")
         )
     out.append(
         "**Scale check.** Every figure is labeled with the level it comes from: neighborhood (census tract), regional (several counties), "

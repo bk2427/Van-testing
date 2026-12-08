@@ -122,9 +122,74 @@ class TestVanPlannerPipeline(unittest.TestCase):
 
         res = asyncio.run(_run())
         self.assertEqual(res["approved_plan"]["selected_plan_key"], "plan_b_reach_weighted")
-        self.assertEqual(set(res["deliverables"]), {"selection_analysis", "posters", "site_briefs"})
+        self.assertEqual(set(res["deliverables"]), {"selection_analysis", "posters", "site_briefs", "funding"})
         for text in res["deliverables"].values():
             self.assertNotIn("17031", text)
+
+    def test_audit_is_report_only_and_funding_report(self):
+        """Race is an audit of the output: it must never change which stops are chosen."""
+        import ui.app as ui_app
+        from agent.tools import build_schedules, score_tracts
+
+        async def _run():
+            await ui_app.generate_plan(ui_app.PlanRequest(month="2027-01"))
+            return await ui_app.approve_plan(ui_app.ApproveRequest(plan_choice="plan_a"))
+
+        res = asyncio.run(_run())
+        state = ui_app.SESSION_STATE
+        self.assertEqual(state["audit"]["mode"], "report_only")
+        self.assertFalse(state["revision_history"][-1]["plan_changed_by_audit"])
+        # The workflow's stops equal a plain need-only build with no audit in the loop.
+        plain = build_schedules("2027-01", score_tracts("17031")["tracts"], [], seasonal=state["trend"].get("seasonal"))
+        for key in ("plan_a_severity_first", "plan_b_reach_weighted"):
+            self.assertEqual([s["geo_id"] for s in state["plan"][key]["stops"]],
+                             [s["geo_id"] for s in plain[key]["stops"]])
+        self.assertFalse(any(str(n.get("note_text", "")).startswith("Auto-revision") for n in state.get("field_inputs") or []))
+        report = res["deliverables"]["funding"]
+        for heading in ("against the whole county", "Where the parking was easy", "independent check", "What this report cannot show"):
+            self.assertIn(heading, report)
+        self.assertIn("never used to choose", report)
+
+    def test_audit_compares_with_where_need_is(self):
+        """The check passes a plan that matches the high-need mix and flags one that drifts from it."""
+        from agent.data_client import fetch_acs_demographics
+        acs = fetch_acs_demographics("17031")
+        ids = [r["geo_id"] for r in acs]
+        same = equity_audit([{"geo_id": g} for g in ids[:4]], "17031", need_baseline_geo_ids=ids[:4])
+        self.assertTrue(same["audit_passed"])
+        self.assertIn("follows where need is", same["verdict"])
+        # Pick the stops with the most of one group and the baseline with the least: that must be flagged.
+        by_black = sorted(acs, key=lambda r: (r.get("black_pop") or 0) / max(1, r.get("total_pop") or 1))
+        drift = equity_audit([{"geo_id": r["geo_id"]} for r in by_black[-2:]], "17031",
+                             need_baseline_geo_ids=[r["geo_id"] for r in by_black[:2]])
+        self.assertFalse(drift["audit_passed"])
+        self.assertTrue(drift["disparity_flags"])
+
+    def test_budget_estimate_and_assumptions(self):
+        """The budget is labelled an estimate, adds up, and responds to the user's assumptions."""
+        import ui.app as ui_app
+
+        async def _run():
+            await ui_app.generate_plan(ui_app.PlanRequest(month="2027-01"))
+            first = await ui_app.approve_plan(ui_app.ApproveRequest(plan_choice="plan_a"))
+            geo = first["budget"]["chosen"]["per_stop"][0]["geo_id"]
+            changed = await ui_app.update_budget(ui_app.BudgetRequest(
+                assumptions={"crew": {"np": 1}, "turnout": {"low": 50, "likely": 10, "high": 30}, "miles": {geo: 0}},
+                poster_pages_count=8))
+            return first["budget"], changed
+
+        base, changed = asyncio.run(_run())
+        self.assertIn("not an expense report", changed["report"])
+        c = base["chosen"]
+        likely = sum(p["total"]["likely"] for p in c["per_stop"]) + c["printing"]
+        self.assertAlmostEqual(c["month_total"]["likely"], likely, places=1)
+        self.assertGreater(c["cost_per_person"]["low"], c["cost_per_person"]["high"])  # fewer people, higher cost each
+        nb = changed["budget"]
+        self.assertEqual(nb["assumptions"]["turnout"], {"low": 10, "likely": 30, "high": 50})
+        self.assertGreater(nb["chosen"]["staff_per_saturday"], c["staff_per_saturday"])  # added a nurse practitioner
+        self.assertEqual(nb["chosen"]["per_stop"][0]["mileage"], 0)
+        self.assertFalse(nb["chosen"]["per_stop"][0]["miles_estimated"])
+        self.assertTrue(changed["csv"].startswith("Budget estimate"))
 
 
 if __name__ == "__main__":

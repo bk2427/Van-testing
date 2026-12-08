@@ -9,10 +9,11 @@ Architecture:
      (each writes a distinct session.state key).
   2. Planner Node: runs score_tracts (40/35/25) & build_schedules (Plan A & B).
      Never sees demographic/race columns.
-  3. Bounded Audit & Scale-Check Loop (max 3 revisions):
+  3. Audit & Scale Check (report-only):
      - Scale Checker validates spatial scales (tract vs. HSA vs. 12 km grid).
      - Equity Auditor (isolated) runs equity_audit() against ACS demographics.
-     - If Plan v1 is rejected, Planner revises into Plan v2 and logs revision_history.
+     - The audit never changes the plan: race is an audit of the output, not an input.
+       A disagreement is surfaced to the outreach lead, who decides with need-based reasons.
 - equity_auditor_agent (LlmAgent, include_contents='none'):
   Context-isolated reviewer that interprets demographic audit findings.
 - scale_checker_agent (LlmAgent):
@@ -130,63 +131,38 @@ async def plan_and_validate(ctx: Context) -> Event:
 
     scored = score_tracts(fips)
     seasonal = (ctx.state.get("trend") or {}).get("seasonal")
-    revisions: list[dict[str, Any]] = []
-    current_notes = list(field_inputs)
-    plan_payload: dict[str, Any] = {}
-    audit_payload: dict[str, Any] = {}
-    scale_payload: dict[str, Any] = {}
+    plan_payload = build_schedules(month, scored["tracts"], field_inputs, seasonal=seasonal)
 
-    for attempt in range(1, SETTINGS.max_plan_revisions + 1):
-        plan_payload = build_schedules(month, scored["tracts"], current_notes, seasonal=seasonal)
+    # Context-isolated Equity Audit (sees demographics the Planner never sees). REPORT-ONLY:
+    # its result is shown, never fed back into the ranking. Feeding it back would make race a
+    # model input one step removed, which the challenge rules forbid.
+    audit_a = equity_audit(plan_payload["plan_a_severity_first"]["stops"], fips)
+    audit_b = equity_audit(plan_payload["plan_b_reach_weighted"]["stops"], fips)
+    audit_payload = {
+        "mode": "report_only",
+        "plan_a_audit": audit_a,
+        "plan_b_audit": audit_b,
+        "any_disparity_flagged": (not audit_a["audit_passed"]) or (not audit_b["audit_passed"]),
+    }
 
-        # Context-isolated Equity Audit (sees demographics Planner never sees)
-        audit_a = equity_audit(plan_payload["plan_a_severity_first"]["stops"], fips)
-        audit_b = equity_audit(plan_payload["plan_b_reach_weighted"]["stops"], fips)
-        audit_payload = {
-            "attempt": attempt,
-            "plan_a_audit": audit_a,
-            "plan_b_audit": audit_b,
-            "any_disparity_flagged": (not audit_a["audit_passed"]) or (not audit_b["audit_passed"]),
-        }
-
-        # Scale Check: verify every stop carries scale metadata & no HSA ranking leak
-        missing_scale = [
-            s["geo_id"]
-            for s in plan_payload["plan_a_severity_first"]["stops"] + plan_payload["plan_b_reach_weighted"]["stops"]
-            if "scale" not in s
-        ]
-        scale_payload = {
-            "attempt": attempt,
-            "passed": len(missing_scale) == 0,
-            "missing_scale_tracts": missing_scale,
-            "regional_trend_note": "Regional HSA trend used for timing/messaging only, never tract ranking.",
-        }
-
-        if scale_payload["passed"] and (not audit_payload["any_disparity_flagged"] or attempt == SETTINGS.max_plan_revisions):
-            revisions.append({
-                "attempt": attempt,
-                "status": "accepted" if not audit_payload["any_disparity_flagged"] else "accepted_with_escalation_flag",
-                "audit_a_passed": audit_a["audit_passed"],
-                "audit_b_passed": audit_b["audit_passed"],
-            })
-            break
-
-        # Self-rejection: record rejection and adjust (e.g., flag for escalation or swap borderline stop)
-        revisions.append({
-            "attempt": attempt,
-            "status": "rejected_by_audit",
-            "flags_a": audit_a["disparity_flags"],
-            "flags_b": audit_b["disparity_flags"],
-        })
-        # On rejection, penalize the lowest-scoring stop in Plan A to test an alternative neighborhood
-        if plan_payload["plan_a_severity_first"]["stops"]:
-            last_stop = plan_payload["plan_a_severity_first"]["stops"][-1]
-            current_notes.append({
-                "geo_id": last_stop["geo_id"],
-                "rule_type": "penalize",
-                "penalty": 0.05,
-                "note_text": f"Auto-revision {attempt}: equity audit requested broader representation.",
-            })
+    # Scale Check: verify every stop carries scale metadata & no HSA ranking leak
+    missing_scale = [
+        s["geo_id"]
+        for s in plan_payload["plan_a_severity_first"]["stops"] + plan_payload["plan_b_reach_weighted"]["stops"]
+        if "scale" not in s
+    ]
+    scale_payload = {
+        "passed": len(missing_scale) == 0,
+        "missing_scale_tracts": missing_scale,
+        "regional_trend_note": "Regional HSA trend used for timing/messaging only, never tract ranking.",
+    }
+    revisions = [{
+        "attempt": 1,
+        "status": "audit_disagrees" if audit_payload["any_disparity_flagged"] else "accepted",
+        "audit_a_passed": audit_a["audit_passed"],
+        "audit_b_passed": audit_b["audit_passed"],
+        "plan_changed_by_audit": False,
+    }]
 
     # Escalation Gate evaluation, written for the outreach lead rather than for an engineer.
     # Each notice says what was found, whether it is a data problem, and what to do.
@@ -200,6 +176,22 @@ async def plan_and_validate(ctx: Context) -> Event:
             "title": f"{seasonal['month_name']} is usually {_and(seasonal['high_viruses'])} season here",
             "detail": seasonal["summary"],
             "action": "The materials lead with this, and the stop with the most asthma and COPD lands on the historically busiest Saturday.",
+            "summary": "It changes the Saturday order and what the flyers lead with, not where the van goes.",
+        })
+
+    if audit_payload["any_disparity_flagged"]:
+        flagged = [k for k, a in (("Plan A", audit_a), ("Plan B", audit_b)) if not a["audit_passed"]]
+        notices.append({
+            "level": "review",
+            "kind": "audit",
+            "title": f"Worth a look: {_and(flagged)} may not match where need is",
+            "detail": (
+                "A separate check, using Census data the planner never sees, found the mix of people near the stops differs "
+                "from the county's highest-need neighborhoods by more than its tolerance. That can mean the plan is picking "
+                "up something other than need. The check did not change the plan."
+            ),
+            "action": "Read the result in 'How we decide & check'. If you change a stop, give a need-based reason in 'Discuss or adjust'.",
+            "summary": "The people near the stops differ from where need is concentrated. Worth checking before you approve.",
         })
 
     ties = plan_payload.get("ties_detected") or []
@@ -214,6 +206,7 @@ async def plan_and_validate(ctx: Context) -> Event:
                 "The numbers can't decide between them; your local knowledge can."
             ),
             "action": "If you know one works better on the ground, use 'Discuss or adjust' to swap it in.",
+            "summary": f"{names} scored within the margin of error of the last stop; your local knowledge can decide.",
         })
 
     if trend.get("escalate"):
@@ -238,6 +231,7 @@ async def plan_and_validate(ctx: Context) -> Event:
                     "neighborhood and doesn't change where the van goes."
                 ),
                 "action": "Consider adding respiratory info or masks to the outreach kit.",
+                "summary": "Regional numbers only, so the stops don't change; consider masks and respiratory info in the kit.",
             })
 
     escalation_reasons = [n["title"] for n in notices]
@@ -414,7 +408,7 @@ equity_auditor_agent = LlmAgent(
     name="equity_auditor_agent",
     model=SETTINGS.model_name,
     include_contents="none",  # Structural isolation: cannot see Planner's reasoning
-    description="Context-isolated equity auditor that interprets demographic audit ratios against Cook County.",
+    description="Context-isolated equity auditor: checks whether the plan followed need or a proxy, using demographics the planner never sees.",
     instruction="""
 You are the independent Equity Auditor for Cook County mobile clinic siting.
 You NEVER see the Planner's reasoning. You only inspect `session.state["audit"]` and `session.state["plan"]`.
@@ -422,9 +416,12 @@ Audit data: {audit?}
 Plan data: {plan?}
 
 Rules:
-- Report the exact demographic representation ratios honestly, even when uncomfortable.
-- Flag any group below the 0.80 federal four-fifths benchmark.
-- Never defend the plan; state clearly whether Plan A or Plan B has fewer disparities.
+- The question is whether each plan landed where need is, or on a proxy for something else.
+- Compare the mix of people near the stops with the mix in the county's highest-need neighborhoods
+  (the audit's need baseline). Report the exact shares honestly, even when uncomfortable.
+- A difference from the whole county is expected when need is concentrated; report it as context, not as a failure.
+- Flag any group whose share differs from the need baseline by more than the stated tolerance.
+- Never defend the plan, and never recommend moving a stop to change these numbers: race is checked, not used to choose.
 """,
     output_key="audit_narrative",
 )
