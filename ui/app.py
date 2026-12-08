@@ -237,7 +237,13 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
             if ev.content and ev.content.parts and ev.author == chat_agent.name:
                 texts.extend(p.text for p in ev.content.parts if getattr(p, "text", None) and not getattr(p, "thought", False))
     except Exception as exc:  # surface model/config problems in the chat instead of a 500
-        return {"reply": f"Sorry, I couldn't reach the model: {exc}", "plan_updated": False}
+        msg = str(exc)
+        if "NOT_FOUND" in msg or "404" in msg:
+            msg = (f"the model '{SETTINGS.model_name}' isn't available at location '{os.environ.get('GOOGLE_CLOUD_LOCATION')}'. "
+                   "Gemini 3.x needs ADK_MODEL_LOCATION=global in agent/.env (the default). Restart the app after changing it.")
+        elif "PERMISSION_DENIED" in msg or "403" in msg:
+            msg = "this project isn't allowed to call the model. Check that the Vertex AI API is enabled for the project."
+        return {"reply": f"Sorry, I couldn't reach the model: {msg}", "plan_updated": False}
 
     done = await runner.session_service.get_session(app_name=runner.app_name, user_id="ui_user", session_id=CHAT["session_id"])
     notes = list(done.state.get("field_inputs") or [])

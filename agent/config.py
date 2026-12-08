@@ -5,6 +5,14 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+# Gemini 3.x models on Vertex AI are served from the "global" location, not a region such as
+# us-central1 (a regional endpoint returns 404 NOT_FOUND for them). The Gen AI SDK reads
+# GOOGLE_CLOUD_LOCATION, and nothing else in this app uses it (BigQuery has its own location),
+# so point it at the model's location. Override with ADK_MODEL_LOCATION if your model is regional.
+MODEL_LOCATION = os.getenv("ADK_MODEL_LOCATION", "global")
+if MODEL_LOCATION:
+    os.environ["GOOGLE_CLOUD_LOCATION"] = MODEL_LOCATION
+
 
 @dataclass(frozen=True)
 class ScoringWeights:
@@ -17,7 +25,7 @@ class ScoringWeights:
 @dataclass(frozen=True)
 class Settings:
     project_id: str = os.getenv("GOOGLE_CLOUD_PROJECT", "")
-    location: str = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+    location: str = os.getenv("GOOGLE_CLOUD_LOCATION", "global")
     bq_dataset: str = os.getenv("BQ_DATASET", "a4i_health")
     county_fips: str = os.getenv("COUNTY_FIPS", "17031").zfill(5)
     acs_table: str = os.getenv(

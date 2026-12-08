@@ -53,10 +53,23 @@ def _distance(a: dict[str, Any], b: dict[str, Any]) -> float:
     )
 
 
+_PLACE_SUFFIXES = (" city", " village", " town", " cdp", " borough", " township")
+
+
 def _title_city(city: str | None) -> str | None:
+    """'CHICAGO', 'Chicago city' and 'Oak Park village' -> 'Chicago', 'Oak Park'.
+
+    Census place names carry a legal-type suffix ("city", "village", "CDP"); people don't say it.
+    """
     if not city:
         return None
-    return " ".join(w.capitalize() if w.isupper() or w.islower() else w for w in str(city).split())
+    c = " ".join(str(city).split())
+    low = c.lower()
+    for suffix in _PLACE_SUFFIXES:
+        if low.endswith(suffix) and len(c) > len(suffix):
+            c = c[: -len(suffix)]
+            break
+    return " ".join(w.capitalize() if w.isupper() or w.islower() else w for w in c.split()) or None
 
 
 def build_labels(tracts: list[dict[str, Any]], places: tuple[dict[str, Any], ...] | list[dict[str, Any]], county_fips: str) -> dict[str, dict[str, Any]]:

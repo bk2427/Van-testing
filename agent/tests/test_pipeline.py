@@ -150,6 +150,17 @@ class TestVanPlannerPipeline(unittest.TestCase):
             self.assertIn(heading, report)
         self.assertIn("never used to choose", report)
 
+    def test_chicago_labels_with_census_place_suffix(self):
+        """The ZIP table spells places 'Chicago city'; Chicago stops must still get community-area names."""
+        from agent.places import build_labels
+        tracts = [{"geo_id": "17031670200", "centroid_lat": 41.77, "centroid_lon": -87.66},
+                  {"geo_id": "17031826401", "centroid_lat": 41.60, "centroid_lon": -87.64}]
+        places = [{"geo_id": "17031670200", "zip_code": "60636", "city": "Chicago city"},
+                  {"geo_id": "17031826401", "zip_code": "60426", "city": "Harvey city"}]
+        labels = build_labels(tracts, places, "17031")
+        self.assertEqual(labels["17031670200"]["name"], "West Englewood, Chicago 60636")
+        self.assertEqual(labels["17031826401"]["name"], "Harvey 60426")
+
     def test_audit_compares_with_where_need_is(self):
         """The check passes a plan that matches the high-need mix and flags one that drifts from it."""
         from agent.data_client import fetch_acs_demographics
