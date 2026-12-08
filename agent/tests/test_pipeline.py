@@ -83,21 +83,28 @@ class TestVanPlannerPipeline(unittest.TestCase):
     def test_adk_workflow_execution_and_state(self):
         async def _run():
             runner = InMemoryRunner(agent=plan_month_workflow)
+            # Inputs must be seeded at session creation; the workflow runner ignores state_delta.
             session = await runner.session_service.create_session(
-                app_name=runner.app_name, user_id="test_user"
-            )
-            events = []
-            async for ev in runner.run_async(
+                app_name=runner.app_name,
                 user_id="test_user",
-                session_id=session.id,
-                new_message=None,
-                state_delta={"input": json.dumps({"month": "2027-01", "county_fips": "17031"})},
-            ):
-                events.append(ev)
+                state={
+                    "input": json.dumps({"month": "2027-03", "county_fips": "17031"}),
+                    "field_inputs": [{"geo_id": "17031829000", "rule_type": "exclude", "note_text": "test"}],
+                },
+            )
+            async for _ in runner.run_async(user_id="test_user", session_id=session.id, new_message=None):
+                pass
             updated = await runner.session_service.get_session(
                 app_name=runner.app_name, user_id="test_user", session_id=session.id
             )
             return updated.state
+
+        state = asyncio.run(_run())
+        self.assertEqual(state["month"], "2027-03")
+        stops = state["plan"]["plan_a_severity_first"]["stops"]
+        self.assertTrue(all(s["date"].startswith("2027-03") for s in stops))
+        self.assertNotIn("17031829000", [s["geo_id"] for s in stops])  # excluded by field note
+        self.assertIn("notices", state["escalation"])
 
         # Verify Workflow exposes description & input_schema required for Agent Runtime / LlmAgent tool wrapping
         self.assertTrue(bool(plan_month_workflow.description))

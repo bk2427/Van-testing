@@ -78,8 +78,11 @@ def score_tracts(county_fips: str | None = None) -> dict[str, Any]:
 
         # Border check against care_sites_state (all federally recognized safety-net sites)
         km_sn = a.get("km_to_safety_net")
+        nearest_site_name = None
         if lat is not None and lon is not None and sites:
-            state_min = min(_haversine_km(lat, lon, s["lat"], s["lon"]) for s in sites)
+            nearest = min(sites, key=lambda s: _haversine_km(lat, lon, s["lat"], s["lon"]))
+            state_min = _haversine_km(lat, lon, nearest["lat"], nearest["lon"])
+            nearest_site_name = nearest.get("site_name")
             if km_sn is None or state_min < km_sn:
                 km_sn = round(state_min, 2)
 
@@ -88,6 +91,8 @@ def score_tracts(county_fips: str | None = None) -> dict[str, Any]:
 
         merged.append({
             **b,
+            "neighborhood": b.get("neighborhood") or _tract_label(gid),
+            "nearest_site_name": nearest_site_name,
             "km_to_any_care": km_any,
             "km_to_safety_net": km_sn,
             "extra_km_if_uninsured": extra_km,
@@ -133,15 +138,93 @@ def score_tracts(county_fips: str | None = None) -> dict[str, Any]:
             "need_score": need_score,
             "est_uninsured_pop": est_uninsured_pop,
             "reach_score": reach_score,
+            # Share of county tracts this tract is worse off than (0-1), for plain-language "why".
+            "county_pctile": {
+                "uninsured": round(n_unins[i], 2),
+                "missed_checkup": round(n_check[i], 2),
+                "chronic": round((n_diab[i] + n_bp[i]) / 2.0, 2),
+                "safety_net_km": round(n_km_sn[i], 2),
+                "no_vehicle": round(n_noveh[i], 2),
+            },
         })
 
     scored.sort(key=lambda x: x["need_score"], reverse=True)
+    for rank, t in enumerate(scored, start=1):
+        t["county_rank"] = rank
     return {
         "scale": "census_tract",
         "weights": {"unmet_need": WEIGHTS.unmet_need, "access_gap": WEIGHTS.access_gap, "mobility_barrier": WEIGHTS.mobility_barrier},
         "tract_count": len(scored),
         "tracts": scored,
     }
+
+
+def _tract_label(geo_id: str) -> str:
+    """'17031838800' -> 'Tract 8388' (the census tract number people see on maps)."""
+    gid = str(geo_id).zfill(11)
+    whole, suffix = int(gid[5:9]), gid[9:]
+    return f"Tract {whole}" if suffix == "00" else f"Tract {whole}.{suffix}"
+
+
+def _standing(p: float) -> str:
+    """0.97 -> 'top 3% of county tracts'; the single worst tract -> 'highest in the county'."""
+    if p >= 0.995:
+        return "highest in the county"
+    return f"top {max(1, math.ceil((1 - p) * 100))}% of county tracts"
+
+
+def why_selected(tract: dict[str, Any], limit: int = 3) -> list[str]:
+    """Plain-language reasons a tract ranks high, strongest first (only where it is top-30% in county)."""
+    p = tract.get("county_pctile") or {}
+    reasons: list[tuple[float, str]] = []
+
+    def add(key: str, text: str) -> None:
+        val = p.get(key)
+        if val is not None and val >= 0.70:
+            reasons.append((val, f"{text} ({_standing(val)})"))
+
+    if tract.get("pct_uninsured") is not None:
+        add("uninsured", f"{tract['pct_uninsured']}% of adults 18-64 are uninsured")
+    if tract.get("pct_checkup") is not None:
+        add("missed_checkup", f"only {tract['pct_checkup']}% had a routine checkup last year")
+    if tract.get("pct_high_bp") is not None:
+        add("chronic", f"high blood pressure {tract['pct_high_bp']}%, diabetes {tract.get('pct_diabetes')}%")
+    if tract.get("km_to_safety_net") is not None:
+        add("safety_net_km", f"{tract['km_to_safety_net']} km to the nearest clinic that serves uninsured patients")
+    if tract.get("pct_no_vehicle") is not None:
+        add("no_vehicle", f"{tract['pct_no_vehicle']}% of households have no car")
+
+    reasons.sort(key=lambda r: r[0], reverse=True)
+    out = [r[1] for r in reasons[:limit]]
+    if not out:
+        out = ["Scores moderately high on several measures at once rather than extreme on one"]
+    return [o[0].upper() + o[1:] for o in out]
+
+
+def _close_calls(stops: list[dict[str, Any]], runners_up: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Runners-up that missed the cut by less than the modeled-uncertainty margin."""
+    if not stops:
+        return []
+    cutoff = min(s["adjusted_score"] for s in stops)
+    last = min(stops, key=lambda s: s["adjusted_score"])
+    calls = []
+    for r in runners_up:
+        if r.get("reason_code") != "rank":
+            continue
+        diff = round(cutoff - r["adjusted_score"], 4)
+        if 0 <= diff < SETTINGS.tie_score_delta:
+            calls.append({
+                "tract_a": last["geo_id"],
+                "name_a": last.get("neighborhood", last["geo_id"]),
+                "tract_b": r["geo_id"],
+                "name_b": r.get("neighborhood", r["geo_id"]),
+                "score_diff": diff,
+                "reason": (
+                    f"{r.get('neighborhood', r['geo_id'])} scored within {diff:.3f} of "
+                    f"{last.get('neighborhood', last['geo_id'])}, inside the data's margin of error."
+                ),
+            })
+    return calls
 
 
 def check_ties(scored_tracts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -174,7 +257,11 @@ def build_schedules(
 
     excluded_tracts = {n["geo_id"] for n in notes if n.get("rule_type") == "exclude" and n.get("geo_id")}
     blocked_dates = {n["date"] for n in notes if n.get("rule_type") == "logistics" and n.get("date")}
-    penalties = {n["geo_id"]: float(n.get("penalty", 0.15)) for n in notes if n.get("rule_type") == "penalize" and n.get("geo_id")}
+    # A confirmed "low turnout" note lowers priority the same way an explicit penalty does.
+    penalties: dict[str, float] = {}
+    for n in notes:
+        if n.get("rule_type") in ("penalize", "low_turnout") and n.get("geo_id"):
+            penalties[n["geo_id"]] = penalties.get(n["geo_id"], 0.0) + float(n.get("penalty", 0.15))
 
     # Data-driven minimum spacing: MAX(2.5 km, median safety-net distance)
     dists = [t["km_to_safety_net"] for t in scored_tracts if t.get("km_to_safety_net") is not None]
@@ -202,7 +289,11 @@ def build_schedules(
                     "adjusted_score": c["adjusted_score"],
                     "est_uninsured_pop": c["est_uninsured_pop"],
                     "km_to_safety_net": c.get("km_to_safety_net"),
-                    "why_not_selected": f"Ranked #{rank_idx}, below top 4 stops.",
+                    "nearest_site_name": c.get("nearest_site_name"),
+                    "centroid_lat": c.get("centroid_lat"),
+                    "centroid_lon": c.get("centroid_lon"),
+                    "reason_code": "rank",
+                    "why_not_selected": f"Ranked #{rank_idx} in this plan's order; only {len(dates)} Saturdays are available.",
                 })
                 continue
             lat, lon = c.get("centroid_lat"), c.get("centroid_lon")
@@ -221,7 +312,11 @@ def build_schedules(
                     "adjusted_score": c["adjusted_score"],
                     "est_uninsured_pop": c["est_uninsured_pop"],
                     "km_to_safety_net": c.get("km_to_safety_net"),
-                    "why_not_selected": f"Within {min_spacing_km} km spacing radius of higher-ranked stop ({close_to}).",
+                    "nearest_site_name": c.get("nearest_site_name"),
+                    "centroid_lat": c.get("centroid_lat"),
+                    "centroid_lon": c.get("centroid_lon"),
+                    "reason_code": "spacing",
+                    "why_not_selected": f"Less than {min_spacing_km} km from {close_to}, which is already a stop, so the van would serve the same area twice.",
                 })
                 continue
             chosen.append(c)
@@ -235,10 +330,14 @@ def build_schedules(
                 "date": sat_date,
                 "geo_id": tract["geo_id"],
                 "neighborhood": tract.get("neighborhood", tract["geo_id"]),
+                "nearest_site_name": tract.get("nearest_site_name"),
+                "county_rank": tract.get("county_rank"),
+                "why_selected": why_selected(tract),
                 "need_score": tract["need_score"],
                 "adjusted_score": tract["adjusted_score"],
                 "est_uninsured_pop": tract["est_uninsured_pop"],
                 "pct_uninsured": tract.get("pct_uninsured"),
+                "pct_checkup": tract.get("pct_checkup"),
                 "km_to_safety_net": tract.get("km_to_safety_net"),
                 "extra_km_if_uninsured": tract.get("extra_km_if_uninsured"),
                 "pct_no_vehicle": tract.get("pct_no_vehicle"),
@@ -262,22 +361,70 @@ def build_schedules(
 
     plan_a, runners_up_a = _pick_four("need_score")
     plan_b, runners_up_b = _pick_four("reach_score")
-    ties = check_ties(scored_tracts)
+
+    # Only ties that could change a decision: runners-up within the margin of the last stop.
+    ties: list[dict[str, Any]] = []
+    seen = set()
+    for c in _close_calls(plan_a, runners_up_a) + _close_calls(plan_b, runners_up_b):
+        if c["tract_b"] not in seen:
+            seen.add(c["tract_b"])
+            ties.append(c)
+
+    def _stats(stops: list[dict[str, Any]]) -> dict[str, Any]:
+        if not stops:
+            return {"total_est_uninsured_reached": 0, "avg_need_score": None, "avg_km_to_safety_net": None}
+        kms = [s["km_to_safety_net"] for s in stops if s.get("km_to_safety_net") is not None]
+        return {
+            "total_est_uninsured_reached": sum(s["est_uninsured_pop"] for s in stops),
+            "avg_need_score": round(statistics.mean(s["need_score"] for s in stops), 3),
+            "avg_km_to_safety_net": round(statistics.mean(kms), 2) if kms else None,
+        }
+
+    stats_a, stats_b = _stats(plan_a), _stats(plan_b)
+    shared = sorted({s["geo_id"] for s in plan_a} & {s["geo_id"] for s in plan_b})
+    reach_diff = stats_b["total_est_uninsured_reached"] - stats_a["total_est_uninsured_reached"]
 
     return {
         "month": month,
         "min_spacing_km": min_spacing_km,
+        "tract_count": len(scored_tracts),
         "applied_field_inputs": notes,
         "ties_detected": ties,
+        "comparison": {
+            "shared_stop_ids": shared,
+            "shared_stop_count": len(shared),
+            "reach_difference_b_minus_a": reach_diff,
+            "summary": (
+                f"The plans share {len(shared)} of {len(plan_a)} stops. "
+                + (f"Plan B covers about {reach_diff:,} more uninsured adults, while Plan A goes to places with "
+                   f"a higher average need score ({stats_a['avg_need_score']} vs {stats_b['avg_need_score']})."
+                   if reach_diff > 0 else
+                   f"Plan A covers about {-reach_diff:,} more uninsured adults and Plan A's average need score is "
+                   f"{stats_a['avg_need_score']} vs {stats_b['avg_need_score']} for Plan B."
+                   if reach_diff < 0 else
+                   "Both plans cover the same number of uninsured adults.")
+            ),
+        },
         "plan_a_severity_first": {
             "label": "Plan A — Severity-First (protects highest-deprivation pockets)",
-            "total_est_uninsured_reached": sum(s["est_uninsured_pop"] for s in plan_a),
+            "short_name": "Highest need first",
+            "summary": (
+                f"Picks the {len(plan_a)} neighborhoods with the highest need scores out of {len(scored_tracts):,} in the county, "
+                f"keeping stops at least {min_spacing_km} km apart. Best if your goal is to reach the hardest-hit places, "
+                "even if fewer people live there."
+            ),
+            **stats_a,
             "stops": plan_a,
             "runners_up": runners_up_a,
         },
         "plan_b_reach_weighted": {
             "label": "Plan B — Reach-Weighted (balances severity with population reached)",
-            "total_est_uninsured_reached": sum(s["est_uninsured_pop"] for s in plan_b),
+            "short_name": "Most people reached",
+            "summary": (
+                "Still favors high-need neighborhoods, but gives extra weight to places with more uninsured adults, "
+                "so each Saturday can serve more people. Best if you want the most screenings from four visits."
+            ),
+            **stats_b,
             "stops": plan_b,
             "runners_up": runners_up_b,
         },

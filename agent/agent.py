@@ -180,15 +180,75 @@ async def plan_and_validate(ctx: Context) -> Event:
                 "note_text": f"Auto-revision {attempt}: equity audit requested broader representation.",
             })
 
-    # Escalation Gate evaluation
+    # Escalation Gate evaluation, written for the outreach lead rather than for an engineer.
+    # Each notice says what was found, whether it is a data problem, and what to do.
     trend = ctx.state.get("trend", {})
-    escalation_reasons = []
+    notices: list[dict[str, str]] = []
+
     if audit_payload.get("any_disparity_flagged"):
-        escalation_reasons.append("Equity audit flagged a demographic representation ratio < 0.80.")
-    if plan_payload.get("ties_detected"):
-        escalation_reasons.append(f"{len(plan_payload['ties_detected'])} adjacent tract tie(s) detected within modeled uncertainty.")
+        def _groups(audit: dict[str, Any]) -> list[str]:
+            return [
+                g.replace("_pop", "").title()
+                for g, v in audit.get("group_comparison", {}).items()
+                if v.get("below_0_80_threshold")
+            ]
+        parts = []
+        for label, key in (("Plan A", "plan_a_audit"), ("Plan B", "plan_b_audit")):
+            groups = _groups(audit_payload.get(key, {}))
+            if groups:
+                parts.append(f"{label} reaches fewer {', '.join(groups)} residents than their share of the county")
+        tries = len(revisions)
+        notices.append({
+            "level": "review",
+            "kind": "equity",
+            "title": "Check who each plan reaches",
+            "detail": (
+                "; ".join(parts) + ". "
+                "This is not a data error. Four stops can't mirror a whole county, and targeting the highest-need "
+                "neighborhoods usually means some groups are under-represented. "
+                + (f"The equity check tried {tries} versions of the plan and this was the closest it got. " if tries > 1 else "")
+            ),
+            "action": "Open 'Who each plan reaches' below and make sure no group you serve is being left out.",
+        })
+
+    ties = plan_payload.get("ties_detected") or []
+    if ties:
+        names = ", ".join(t["name_b"] for t in ties[:3])
+        notices.append({
+            "level": "info",
+            "kind": "close_call",
+            "title": f"{len(ties)} neighborhood{'s' if len(ties) != 1 else ''} nearly made the cut",
+            "detail": (
+                f"{names} scored almost the same as the last stop chosen, within the data's margin of error. "
+                "The numbers can't decide between them; your local knowledge can."
+            ),
+            "action": "If you know one works better on the ground, use 'Discuss or adjust' to swap it in.",
+        })
+
     if trend.get("escalate"):
-        escalation_reasons.extend(trend.get("escalation_reasons", []))
+        rising = [
+            (("Flu" if name == "influenza" else name.upper()), v)
+            for name, v in (trend.get("viruses") or {}).items()
+            if v.get("above_baseline_and_rising")
+        ]
+        if rising:
+            names = " and ".join(n for n, _ in rising)
+            figures = "; ".join(
+                f"{n}: {v['latest_pct']}% of ER visits last week vs. a recent norm of ~{v['trailing_8wk_mean']}%"
+                for n, v in rising
+            )
+            notices.append({
+                "level": "info",
+                "kind": "respiratory",
+                "title": f"{names} {'is' if len(rising) == 1 else 'are'} rising in the region",
+                "detail": (
+                    f"{figures}. This covers several counties, so it says nothing about a specific "
+                    "neighborhood and doesn't change where the van goes."
+                ),
+                "action": "Consider adding respiratory info or masks to the outreach kit.",
+            })
+
+    escalation_reasons = [n["title"] for n in notices]
 
     ctx.state["month"] = month
     ctx.state["plan"] = plan_payload
@@ -196,8 +256,9 @@ async def plan_and_validate(ctx: Context) -> Event:
     ctx.state["scale_check"] = scale_payload
     ctx.state["revision_history"] = revisions
     ctx.state["escalation"] = {
-        "needs_escalation": len(escalation_reasons) > 0,
+        "needs_escalation": any(n["level"] == "review" for n in notices),
         "reasons": escalation_reasons,
+        "notices": notices,
     }
     return Event(message=f"Planned {month} in {len(revisions)} iteration(s); escalation={len(escalation_reasons) > 0}.")
 
@@ -231,18 +292,19 @@ async def plan_month(
 ) -> dict[str, Any]:
     """Run the parallel evidence -> planner -> audit/scale-check workflow for a month and sync state."""
     runner = InMemoryRunner(agent=plan_month_workflow)
+    # Seed the inputs at session creation: ADK's workflow runner ignores run_async(state_delta=...).
     sub_session = await runner.session_service.create_session(
-        app_name=runner.app_name, user_id="workflow_runner"
+        app_name=runner.app_name,
+        user_id="workflow_runner",
+        state={
+            "input": json.dumps({"month": month, "county_fips": county_fips}),
+            "field_inputs": list(tool_context.state.get("field_inputs") or []),
+        },
     )
-    state_delta = {
-        "input": json.dumps({"month": month, "county_fips": county_fips}),
-        "field_inputs": list(tool_context.state.get("field_inputs") or []),
-    }
     async for _ in runner.run_async(
         user_id="workflow_runner",
         session_id=sub_session.id,
         new_message=None,
-        state_delta=state_delta,
     ):
         pass
 

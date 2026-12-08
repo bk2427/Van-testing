@@ -69,15 +69,19 @@ async def serve_index() -> FileResponse:
 @app.post("/api/plan")
 async def generate_plan(req: PlanRequest) -> dict[str, Any]:
     runner = InMemoryRunner(agent=plan_month_workflow)
-    sub = await runner.session_service.create_session(app_name=runner.app_name, user_id="ui_user")
+    # Seed the inputs at session creation: ADK's workflow runner ignores run_async(state_delta=...).
+    sub = await runner.session_service.create_session(
+        app_name=runner.app_name,
+        user_id="ui_user",
+        state={
+            "input": json.dumps({"month": req.month, "county_fips": req.county_fips}),
+            "field_inputs": list(SESSION_STATE.get("field_inputs") or []),
+        },
+    )
     async for _ in runner.run_async(
         user_id="ui_user",
         session_id=sub.id,
         new_message=None,
-        state_delta={
-            "input": json.dumps({"month": req.month, "county_fips": req.county_fips}),
-            "field_inputs": list(SESSION_STATE.get("field_inputs") or []),
-        },
     ):
         pass
     done = await runner.session_service.get_session(app_name=runner.app_name, user_id="ui_user", session_id=sub.id)
@@ -121,6 +125,15 @@ async def confirm_note(req: ConfirmNoteRequest) -> dict[str, Any]:
     SESSION_STATE["field_inputs"].append(committed)
     SESSION_STATE["pending_field_input"] = None
 
+    month = SESSION_STATE.get("month") or "2027-01"
+    return await generate_plan(PlanRequest(month=month))
+
+
+@app.post("/api/clear_notes")
+async def clear_notes() -> dict[str, Any]:
+    """Drop every confirmed field note and rebuild the plans for the current month."""
+    SESSION_STATE["field_inputs"] = []
+    SESSION_STATE["pending_field_input"] = None
     month = SESSION_STATE.get("month") or "2027-01"
     return await generate_plan(PlanRequest(month=month))
 
