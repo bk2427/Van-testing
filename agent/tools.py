@@ -1,0 +1,491 @@
+"""Deterministic Python & SQL tools for Van Planner.
+
+Ground rule: Python & SQL compute every number. Gemini explains, judges, and writes.
+"""
+
+from __future__ import annotations
+
+import calendar
+import math
+import statistics
+from datetime import date
+from typing import Any
+
+from .config import SETTINGS, WEIGHTS
+from .data_client import (
+    fetch_acs_demographics,
+    fetch_care_sites_state,
+    fetch_disease_weekly,
+    fetch_exposure_tracts,
+    fetch_tract_access,
+    fetch_tract_burden,
+)
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def _rank_normalize(values: list[float | None], reverse: bool = False) -> list[float]:
+    """Rank-normalize non-null values to [0.0, 1.0]; None maps to 0.5 (neutral)."""
+    indexed = [(i, v) for i, v in enumerate(values) if v is not None]
+    if not indexed:
+        return [0.0] * len(values)
+    indexed.sort(key=lambda x: x[1], reverse=reverse)
+    n = len(indexed)
+    out = [0.5] * len(values)
+    for rank, (orig_idx, _) in enumerate(indexed):
+        out[orig_idx] = rank / (n - 1) if n > 1 else 1.0
+    return out
+
+
+def saturdays_in_month(month_str: str) -> list[str]:
+    """Parse 'YYYY-MM' (or 'January 2027') and return up to 4 Saturday ISO dates."""
+    s = month_str.strip()
+    if "-" in s and len(s) >= 7:
+        year, month = int(s[:4]), int(s[5:7])
+    else:
+        parts = s.split()
+        month_names = {m.lower(): idx for idx, m in enumerate(calendar.month_name) if m}
+        month = month_names[parts[0].lower()]
+        year = int(parts[1]) if len(parts) > 1 else 2027
+    cal = calendar.monthcalendar(year, month)
+    sats = [date(year, month, week[calendar.SATURDAY]).isoformat() for week in cal if week[calendar.SATURDAY] != 0]
+    return sats[:4]
+
+
+def score_tracts(county_fips: str | None = None) -> dict[str, Any]:
+    """Compute the 40 / 35 / 25 Need Score for every tract in the county.
+
+    - 40% Unmet Care Need (uninsured 18-64, missed checkups, diabetes, high BP, asthma, COPD)
+    - 35% Safety-Net Access Gap (border-checked km_to_safety_net + extra_km_if_uninsured)
+    - 25% Mobility Barrier (no_vehicle, lack_transport, mobility_crudeprev_)
+    """
+    burden = fetch_tract_burden(county_fips)
+    access = {r["geo_id"]: r for r in fetch_tract_access(county_fips)}
+    sites = fetch_care_sites_state()
+
+    merged: list[dict[str, Any]] = []
+    for b in burden:
+        gid = b["geo_id"]
+        a = access.get(gid, {})
+        lat, lon = b.get("centroid_lat"), b.get("centroid_lon")
+
+        # Border check against care_sites_state (all federally recognized safety-net sites)
+        km_sn = a.get("km_to_safety_net")
+        if lat is not None and lon is not None and sites:
+            state_min = min(_haversine_km(lat, lon, s["lat"], s["lon"]) for s in sites)
+            if km_sn is None or state_min < km_sn:
+                km_sn = round(state_min, 2)
+
+        km_any = a.get("km_to_any_care")
+        extra_km = max(0.0, round((km_sn or 0.0) - (km_any or 0.0), 2)) if km_sn is not None else a.get("extra_km_if_uninsured")
+
+        merged.append({
+            **b,
+            "km_to_any_care": km_any,
+            "km_to_safety_net": km_sn,
+            "extra_km_if_uninsured": extra_km,
+            "hpsa_score": a.get("hpsa_score", 0),
+        })
+
+    # Normalize each sub-metric to [0, 1] inside its pillar
+    n_unins = _rank_normalize([r.get("pct_uninsured") for r in merged])
+    n_check = _rank_normalize([r.get("pct_checkup") for r in merged], reverse=True)  # low checkup = bad
+    n_diab = _rank_normalize([r.get("pct_diabetes") for r in merged])
+    n_bp = _rank_normalize([r.get("pct_high_bp") for r in merged])
+    n_asth = _rank_normalize([r.get("pct_asthma") for r in merged])
+    n_copd = _rank_normalize([r.get("pct_copd") for r in merged])
+
+    n_km_sn = _rank_normalize([r.get("km_to_safety_net") for r in merged])
+    n_gap = _rank_normalize([r.get("extra_km_if_uninsured") for r in merged])
+
+    n_noveh = _rank_normalize([r.get("pct_no_vehicle") for r in merged])
+    n_lacktr = _rank_normalize([r.get("pct_lack_transport") for r in merged])
+    n_mob = _rank_normalize([r.get("pct_mobility_difficulty") for r in merged])
+
+    scored = []
+    for i, r in enumerate(merged):
+        unmet_need = (n_unins[i] + n_check[i] + n_diab[i] + n_bp[i] + n_asth[i] + n_copd[i]) / 6.0
+        access_gap = (n_km_sn[i] + n_gap[i]) / 2.0
+        mobility = (n_noveh[i] + n_lacktr[i] + n_mob[i]) / 3.0
+        need_score = round(
+            WEIGHTS.unmet_need * unmet_need
+            + WEIGHTS.access_gap * access_gap
+            + WEIGHTS.mobility_barrier * mobility,
+            4,
+        )
+        pop = r.get("svi_total_pop") or 0
+        unins_pct = r.get("pct_uninsured") or 0.0
+        est_uninsured_pop = int(round(pop * (unins_pct / 100.0)))
+        reach_score = round(need_score * math.log1p(max(1, est_uninsured_pop)), 4)
+
+        scored.append({
+            **r,
+            "pillar_unmet_need": round(unmet_need, 4),
+            "pillar_access_gap": round(access_gap, 4),
+            "pillar_mobility": round(mobility, 4),
+            "need_score": need_score,
+            "est_uninsured_pop": est_uninsured_pop,
+            "reach_score": reach_score,
+        })
+
+    scored.sort(key=lambda x: x["need_score"], reverse=True)
+    return {
+        "scale": "census_tract",
+        "weights": {"unmet_need": WEIGHTS.unmet_need, "access_gap": WEIGHTS.access_gap, "mobility_barrier": WEIGHTS.mobility_barrier},
+        "tract_count": len(scored),
+        "tracts": scored,
+    }
+
+
+def check_ties(scored_tracts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Flag adjacent ranked tracts whose score delta is within tolerance."""
+    ordered = sorted(scored_tracts, key=lambda x: x["need_score"], reverse=True)
+    ties = []
+    for i in range(len(ordered) - 1):
+        a, b = ordered[i], ordered[i + 1]
+        diff = abs(a["need_score"] - b["need_score"])
+        if diff < SETTINGS.tie_score_delta:
+            ties.append({
+                "tract_a": a["geo_id"],
+                "name_a": a.get("neighborhood", a["geo_id"]),
+                "tract_b": b["geo_id"],
+                "name_b": b.get("neighborhood", b["geo_id"]),
+                "score_diff": round(diff, 4),
+                "reason": f"Need scores differ by {diff:.4f} (< {SETTINGS.tie_score_delta}), within modeled uncertainty.",
+            })
+    return ties
+
+
+def build_schedules(
+    month: str,
+    scored_tracts: list[dict[str, Any]],
+    field_inputs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build Plan A (Severity-First) and Plan B (Reach-Weighted) for 4 Saturdays."""
+    dates = saturdays_in_month(month)
+    notes = field_inputs or []
+
+    excluded_tracts = {n["geo_id"] for n in notes if n.get("rule_type") == "exclude" and n.get("geo_id")}
+    blocked_dates = {n["date"] for n in notes if n.get("rule_type") == "logistics" and n.get("date")}
+    penalties = {n["geo_id"]: float(n.get("penalty", 0.15)) for n in notes if n.get("rule_type") == "penalize" and n.get("geo_id")}
+
+    # Data-driven minimum spacing: MAX(2.5 km, median safety-net distance)
+    dists = [t["km_to_safety_net"] for t in scored_tracts if t.get("km_to_safety_net") is not None]
+    min_spacing_km = round(max(SETTINGS.min_spacing_floor_km, statistics.median(dists) if dists else 2.5), 2)
+
+    def _pick_four(sort_key: str) -> list[dict[str, Any]]:
+        candidates = []
+        for t in scored_tracts:
+            if t["geo_id"] in excluded_tracts:
+                continue
+            adj = dict(t)
+            adj["adjusted_score"] = round(adj[sort_key] - penalties.get(adj["geo_id"], 0.0), 4)
+            candidates.append(adj)
+        candidates.sort(key=lambda x: x["adjusted_score"], reverse=True)
+
+        chosen: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for rank_idx, c in enumerate(candidates, start=1):
+            if len(chosen) >= len(dates):
+                skipped.append({
+                    "rank": rank_idx,
+                    "geo_id": c["geo_id"],
+                    "neighborhood": c.get("neighborhood", c["geo_id"]),
+                    "need_score": c["need_score"],
+                    "adjusted_score": c["adjusted_score"],
+                    "est_uninsured_pop": c["est_uninsured_pop"],
+                    "km_to_safety_net": c.get("km_to_safety_net"),
+                    "why_not_selected": f"Ranked #{rank_idx}, below top 4 stops.",
+                })
+                continue
+            lat, lon = c.get("centroid_lat"), c.get("centroid_lon")
+            close_to = None
+            if lat is not None and lon is not None:
+                for p in chosen:
+                    if p.get("centroid_lat") is not None and _haversine_km(lat, lon, p["centroid_lat"], p["centroid_lon"]) < min_spacing_km:
+                        close_to = p.get("neighborhood", p["geo_id"])
+                        break
+            if close_to:
+                skipped.append({
+                    "rank": rank_idx,
+                    "geo_id": c["geo_id"],
+                    "neighborhood": c.get("neighborhood", c["geo_id"]),
+                    "need_score": c["need_score"],
+                    "adjusted_score": c["adjusted_score"],
+                    "est_uninsured_pop": c["est_uninsured_pop"],
+                    "km_to_safety_net": c.get("km_to_safety_net"),
+                    "why_not_selected": f"Within {min_spacing_km} km spacing radius of higher-ranked stop ({close_to}).",
+                })
+                continue
+            chosen.append(c)
+
+        available_dates = [d for d in dates if d not in blocked_dates] or dates
+        stops = []
+        for idx, tract in enumerate(chosen):
+            sat_date = available_dates[idx % len(available_dates)]
+            stops.append({
+                "saturday_index": idx + 1,
+                "date": sat_date,
+                "geo_id": tract["geo_id"],
+                "neighborhood": tract.get("neighborhood", tract["geo_id"]),
+                "need_score": tract["need_score"],
+                "adjusted_score": tract["adjusted_score"],
+                "est_uninsured_pop": tract["est_uninsured_pop"],
+                "pct_uninsured": tract.get("pct_uninsured"),
+                "km_to_safety_net": tract.get("km_to_safety_net"),
+                "extra_km_if_uninsured": tract.get("extra_km_if_uninsured"),
+                "pct_no_vehicle": tract.get("pct_no_vehicle"),
+                "pct_lack_transport": tract.get("pct_lack_transport"),
+                "pct_mobility_difficulty": tract.get("pct_mobility_difficulty"),
+                "pct_limited_english": tract.get("pct_limited_english"),
+                "pct_no_internet": tract.get("pct_no_internet"),
+                "pct_age_65_plus": tract.get("pct_age_65_plus"),
+                "pct_age_17_under": tract.get("pct_age_17_under"),
+                "pct_diabetes": tract.get("pct_diabetes"),
+                "pct_high_bp": tract.get("pct_high_bp"),
+                "pct_asthma": tract.get("pct_asthma"),
+                "pct_copd": tract.get("pct_copd"),
+                "hpsa_score": tract.get("hpsa_score", 0),
+                "operational_profile": stop_operational_profile(tract),
+                "scale": "census_tract (distances: straight-line upper bound to nearest federally recognized site)",
+            })
+        return stops, skipped[:6]
+
+    plan_a, runners_up_a = _pick_four("need_score")
+    plan_b, runners_up_b = _pick_four("reach_score")
+    ties = check_ties(scored_tracts)
+
+    return {
+        "month": month,
+        "min_spacing_km": min_spacing_km,
+        "applied_field_inputs": notes,
+        "ties_detected": ties,
+        "plan_a_severity_first": {
+            "label": "Plan A — Severity-First (protects highest-deprivation pockets)",
+            "total_est_uninsured_reached": sum(s["est_uninsured_pop"] for s in plan_a),
+            "stops": plan_a,
+            "runners_up": runners_up_a,
+        },
+        "plan_b_reach_weighted": {
+            "label": "Plan B — Reach-Weighted (balances severity with population reached)",
+            "total_est_uninsured_reached": sum(s["est_uninsured_pop"] for s in plan_b),
+            "stops": plan_b,
+            "runners_up": runners_up_b,
+        },
+    }
+
+
+def trend_summary(county_fips: str | None = None) -> dict[str, Any]:
+    """Compute 201-week HSA statistical baseline (trailing 8-week mean + 1.5 SD)."""
+    rows = fetch_disease_weekly(county_fips)
+    if not rows:
+        return {"scale": "multi_county_hsa_regional", "usable_weeks": 0, "escalate": False}
+
+    viruses = {
+        "covid": "percent_visits_covid",
+        "influenza": "percent_visits_influenza",
+        "rsv": "percent_visits_rsv",
+    }
+    results = {}
+    escalate_reasons = []
+    for name, col in viruses.items():
+        vals = [r[col] for r in rows if r.get(col) is not None]
+        if len(vals) < 10:
+            results[name] = {"status": "insufficient_data"}
+            continue
+        latest, prev = vals[0], vals[1]
+        baseline = vals[1:9]
+        mean = statistics.mean(baseline)
+        sd = statistics.stdev(baseline) if len(baseline) > 1 else 0.0
+        threshold = mean + SETTINGS.trend_z_threshold * sd
+        rising = latest > prev and latest > threshold
+        results[name] = {
+            "latest_pct": latest,
+            "prev_pct": prev,
+            "trailing_8wk_mean": round(mean, 2),
+            "threshold_mean_plus_1_5sd": round(threshold, 2),
+            "above_baseline_and_rising": rising,
+        }
+        if rising:
+            escalate_reasons.append(f"Regional HSA {name.upper()} ED visits ({latest}%) exceed 8-week baseline+1.5SD ({threshold:.2f}%).")
+
+    return {
+        "scale": "multi_county_hsa_regional (never neighborhood-level)",
+        "usable_weeks": len(rows),
+        "viruses": results,
+        "escalate": bool(escalate_reasons),
+        "escalation_reasons": escalate_reasons,
+        "usage_rule": "Affects Saturday timing and poster lead-ins only; never tract ranking.",
+    }
+
+
+def apply_field_input(
+    geo_id: str,
+    note_text: str,
+    rule_type: str,
+    target_date: str | None = None,
+    confirmed: bool = False,
+) -> dict[str, Any]:
+    """Evaluate or apply a human field note with the low-turnout language safeguard.
+
+    rule_type: 'logistics' | 'low_turnout' | 'exclude' | 'penalize'
+    Nothing modifies the plan unless confirmed=True.
+    """
+    tracts = {t["geo_id"]: t for t in fetch_tract_burden()}
+    tract = tracts.get(geo_id.zfill(11), {})
+    lim_eng = tract.get("pct_limited_english") or 0.0
+    no_net = tract.get("pct_no_internet") or 0.0
+
+    safeguard_warning = None
+    effective_rule = rule_type
+    if rule_type == "low_turnout" and (lim_eng >= SETTINGS.limited_english_pivot_pct or no_net >= SETTINGS.no_internet_paper_pct):
+        safeguard_warning = (
+            f"Safeguard triggered: Tract {geo_id} has {lim_eng}% limited English and {no_net}% no-internet households. "
+            "Low turnout may reflect outreach language/channel mismatch rather than low need. "
+            "Recommend keeping the tract and switching to bilingual paper/in-person outreach instead of penalizing."
+        )
+        effective_rule = "outreach_pivot_recommended"
+
+    restatement = {
+        "geo_id": geo_id.zfill(11),
+        "neighborhood": tract.get("neighborhood", geo_id),
+        "note_text": note_text,
+        "requested_rule": rule_type,
+        "effective_rule": effective_rule,
+        "date": target_date,
+        "safeguard_warning": safeguard_warning,
+        "confirmed": confirmed,
+    }
+    if not confirmed:
+        restatement["prompt_to_user"] = (
+            f"I understood: '{note_text}' for {restatement['neighborhood']} ({effective_rule}). "
+            + (f"{safeguard_warning} " if safeguard_warning else "")
+            + "Add this to the decision?"
+        )
+    return restatement
+
+
+def equity_audit(plan_stops: list[dict[str, Any]], county_fips: str | None = None) -> dict[str, Any]:
+    """AUDITOR ONLY: Join plan stops to ACS demographics and check the 0.80 disparity ratio."""
+    acs = fetch_acs_demographics(county_fips)
+    acs_map = {r["geo_id"]: r for r in acs}
+
+    groups = ["white_pop", "black_pop", "hispanic_pop", "asian_pop"]
+    county_tot = sum(r.get("total_pop", 0) for r in acs) or 1
+    county_shares = {g: sum(r.get(g, 0) for r in acs) / county_tot for g in groups}
+
+    plan_rows = [acs_map[s["geo_id"]] for s in plan_stops if s["geo_id"] in acs_map]
+    plan_tot = sum(r.get("total_pop", 0) for r in plan_rows) or 1
+    plan_shares = {g: sum(r.get(g, 0) for r in plan_rows) / plan_tot for g in groups}
+
+    comparison = {}
+    flags = []
+    for g in groups:
+        c_sh = county_shares[g]
+        p_sh = plan_shares[g]
+        ratio = round(p_sh / c_sh, 2) if c_sh > 0 else None
+        underrepresented = ratio is not None and c_sh >= 0.05 and ratio < SETTINGS.equity_disparity_floor
+        comparison[g] = {
+            "plan_share_pct": round(p_sh * 100, 1),
+            "county_share_pct": round(c_sh * 100, 1),
+            "representation_ratio": ratio,
+            "below_0_80_threshold": underrepresented,
+        }
+        if underrepresented:
+            flags.append(
+                f"{g.replace('_pop', '').title()} residents are {round(p_sh*100,1)}% of plan population vs. "
+                f"{round(c_sh*100,1)}% of county baseline (ratio {ratio} < 0.80)."
+            )
+
+    return {
+        "scale": "census_tract (ACS 5-year Public Domain, Auditor-only)",
+        "plan_total_population": plan_tot,
+        "group_comparison": comparison,
+        "disparity_flags": flags,
+        "audit_passed": len(flags) == 0,
+    }
+
+
+def nearby_referrals(geo_id: str, limit: int = 3) -> dict[str, Any]:
+    """Return the nearest federally recognized safety-net care sites for a tract."""
+    tracts = {t["geo_id"]: t for t in fetch_tract_burden()}
+    tract = tracts.get(geo_id.zfill(11))
+    if not tract or tract.get("centroid_lat") is None:
+        return {"geo_id": geo_id, "referrals": []}
+
+    sites = fetch_care_sites_state()
+    ranked = []
+    for s in sites:
+        km = _haversine_km(tract["centroid_lat"], tract["centroid_lon"], s["lat"], s["lon"])
+        ranked.append({**s, "straight_line_km": round(km, 2)})
+    ranked.sort(key=lambda x: x["straight_line_km"])
+    return {
+        "geo_id": geo_id.zfill(11),
+        "scale": "facility_point (straight-line upper bound; includes care_sites_state)",
+        "referrals": ranked[:limit],
+    }
+
+
+def stop_operational_profile(tract: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically derive language, outreach channel, senior prep, and top screenings."""
+    lim_eng = tract.get("pct_limited_english") or 0.0
+    no_net = tract.get("pct_no_internet") or 0.0
+    age_65 = tract.get("pct_age_65_plus") or 0.0
+    mob = tract.get("pct_mobility_difficulty") or 0.0
+
+    languages = ["English", "Spanish"] if lim_eng >= SETTINGS.limited_english_pivot_pct else ["English (Spanish backup recommended)"]
+    channel = (
+        "Paper flyers, community partner tables, and in-person canvassing (low internet access)"
+        if no_net >= SETTINGS.no_internet_paper_pct
+        else "Bilingual SMS/social + local partner flyers"
+    )
+    accessibility = (
+        "Senior-priority setup: seating, shade, step-stool/wheelchair clearance"
+        if (age_65 >= 14.0 or mob >= 18.0)
+        else "Standard mobile screening setup"
+    )
+    conditions = sorted(
+        [
+            ("High Blood Pressure", tract.get("pct_high_bp") or 0.0),
+            ("Diabetes", tract.get("pct_diabetes") or 0.0),
+            ("Asthma", tract.get("pct_asthma") or 0.0),
+            ("COPD", tract.get("pct_copd") or 0.0),
+        ],
+        key=lambda x: x[1],
+        reverse=True,
+    )
+    return {
+        "languages": languages,
+        "recommended_channel": channel,
+        "accessibility_setup": accessibility,
+        "top_modeled_conditions": [{"condition": c, "modeled_pct": v} for c, v in conditions[:3]],
+    }
+
+
+def exposure_summary(county_fips: str | None = None) -> dict[str, Any]:
+    """Summarize PM2.5 exposure at its true 12 km modeling grid resolution."""
+    rows = fetch_exposure_tracts(county_fips)
+    means = sorted(r["pm25_mean"] for r in rows if r.get("pm25_mean") is not None)
+    if not means:
+        return {"scale": "12km_modeling_grid", "status": "no_data"}
+    p10 = means[max(0, int(0.10 * (len(means) - 1)))]
+    p90 = means[min(len(means) - 1, int(0.90 * (len(means) - 1)))]
+    spread = round(p90 / p10, 2) if p10 > 0 else None
+    avg_days_12 = round(statistics.mean(r.get("days_over_12") or 0 for r in rows), 1)
+    avg_days_20 = round(statistics.mean(r.get("days_over_20") or 0 for r in rows), 1)
+    return {
+        "scale": "12km_modeling_grid (cannot separate adjacent neighborhoods)",
+        "county_pm25_p10": p10,
+        "county_pm25_p90": p90,
+        "p90_to_p10_ratio": spread,
+        "avg_days_over_12_ugm3": avg_days_12,
+        "avg_days_over_20_ugm3": avg_days_20,
+        "usage_rule": "County-level bad-air context only; never used to rank neighborhoods.",
+    }

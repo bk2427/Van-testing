@@ -1,0 +1,162 @@
+# MCP Toolbox for Databases configuration for Van Planner (Cook County, IL - 17031)
+# Consumed as a Google-managed MCP server; all SQL is fixed and parameterized.
+
+sources:
+  bigquery_a4i:
+    kind: bigquery
+    project: ${GOOGLE_CLOUD_PROJECT}
+
+tools:
+  get_tract_burden:
+    kind: bigquery-sql
+    source: bigquery_a4i
+    description: >
+      Pulls tract-level health burden, insurance (18-64 PLACES), vehicle/transport
+      barriers, routine checkup, chronic conditions, and language/internet metrics.
+      Excludes demographic/race columns by design.
+    parameters:
+      - name: county_fips
+        type: string
+        description: Five-digit county FIPS code (e.g. "17031" for Cook County, IL).
+    statement: |
+      SELECT
+        LPAD(CAST(b.geo_id AS STRING), 11, '0') AS geo_id,
+        b.svi_total_pop,
+        NULLIF(b.pct_uninsured, -999) AS pct_uninsured,
+        NULLIF(b.pctile_uninsured, -999) AS pctile_uninsured,
+        NULLIF(b.pct_checkup, -999) AS pct_checkup,
+        NULLIF(b.pct_diabetes, -999) AS pct_diabetes,
+        NULLIF(b.pct_high_bp, -999) AS pct_high_bp,
+        NULLIF(b.pct_asthma, -999) AS pct_asthma,
+        NULLIF(b.pct_copd, -999) AS pct_copd,
+        NULLIF(b.pct_no_vehicle, -999) AS pct_no_vehicle,
+        NULLIF(b.pctile_no_vehicle, -999) AS pctile_no_vehicle,
+        NULLIF(b.pct_lack_transport, -999) AS pct_lack_transport,
+        NULLIF(b.mobility_crudeprev_, -999) AS pct_mobility_difficulty,
+        NULLIF(b.pct_age_65_plus, -999) AS pct_age_65_plus,
+        NULLIF(b.pct_age_17_under, -999) AS pct_age_17_under,
+        NULLIF(b.pct_limited_english, -999) AS pct_limited_english,
+        NULLIF(b.pct_no_internet, -999) AS pct_no_internet,
+        b.centroid_lat,
+        b.centroid_lon
+      FROM `a4i_health.burden_tracts` b
+      WHERE STARTS_WITH(LPAD(CAST(b.geo_id AS STRING), 11, '0'), @county_fips);
+
+  get_tract_access:
+    kind: bigquery-sql
+    source: bigquery_a4i
+    description: >
+      Pulls straight-line distance to nearest federally recognized care site,
+      nearest safety-net site, safety-net gap (extra_km_if_uninsured), and active
+      HRSA shortage area HPSA_SCORE (never mixed with shortage_facilities).
+    parameters:
+      - name: county_fips
+        type: string
+        description: Five-digit county FIPS code (e.g. "17031").
+    statement: |
+      SELECT
+        LPAD(CAST(a.geo_id AS STRING), 11, '0') AS geo_id,
+        a.km_to_any_care,
+        a.km_to_safety_net,
+        a.extra_km_if_uninsured,
+        COALESCE(MAX(s.HPSA_SCORE), 0) AS hpsa_score
+      FROM `a4i_health.tract_access` a
+      LEFT JOIN `a4i_health.shortage_areas` s
+        ON STARTS_WITH(LPAD(CAST(a.geo_id AS STRING), 11, '0'), @county_fips)
+        AND s.HPSA_STATUS_DESC != 'Proposed For Withdrawal'
+      WHERE STARTS_WITH(LPAD(CAST(a.geo_id AS STRING), 11, '0'), @county_fips)
+      GROUP BY 1, 2, 3, 4;
+
+  get_trend:
+    kind: bigquery-sql
+    source: bigquery_a4i
+    description: >
+      Pulls 201-week Health Service Area (HSA) respiratory ED visit percentages
+      (COVID, flu, RSV) and county-level 12 km PM2.5 exceedance summary.
+      Regional/county scale only—never for neighborhood ranking.
+    parameters:
+      - name: county_fips_int
+        type: integer
+        description: Numeric county FIPS (e.g. 17031; disease_weekly.fips is numeric).
+    statement: |
+      SELECT
+        week_end,
+        percent_visits_covid,
+        percent_visits_influenza,
+        percent_visits_rsv
+      FROM `a4i_health.disease_weekly`
+      WHERE fips = @county_fips_int
+      ORDER BY week_end DESC
+      LIMIT 201;
+
+  get_care_sites:
+    kind: bigquery-sql
+    source: bigquery_a4i
+    description: >
+      Pulls statewide safety-net care sites (care_sites_state) including weekly
+      operating hours and population program flags so border tracts are checked.
+    statement: |
+      SELECT
+        site_name,
+        site_kind,
+        address,
+        lat,
+        lon,
+        TOT_OPER_HR_PER_WEEK,
+        SITE_POP_TYP_DESC
+      FROM `a4i_health.care_sites_state`
+      WHERE lat IS NOT NULL AND lon IS NOT NULL;
+
+  get_acs_demographics:
+    kind: bigquery-sql
+    source: bigquery_a4i
+    description: >
+      AUDITOR ONLY. Pulls tract-level race/ethnicity counts from Public Domain
+      ACS 5-year census tract table for post-hoc equity audit. Never exposed to Planner.
+    parameters:
+      - name: county_fips
+        type: string
+        description: Five-digit county FIPS prefix (e.g. "17031").
+    statement: |
+      SELECT
+        LPAD(CAST(geo_id AS STRING), 11, '0') AS geo_id,
+        total_pop,
+        white_pop,
+        black_pop,
+        hispanic_pop,
+        asian_pop
+      FROM `bigquery-public-data.census_bureau_acs.censustract_2020_5yr`
+      WHERE STARTS_WITH(LPAD(CAST(geo_id AS STRING), 11, '0'), @county_fips);
+
+  get_exposure_summary:
+    kind: bigquery-sql
+    source: bigquery_a4i
+    description: >
+      Pulls PM2.5 air quality summary joined LEFT from burden_tracts.
+      12 km modeling grid wearing tract IDs—county-level messaging only.
+    parameters:
+      - name: county_fips
+        type: string
+        description: Five-digit county FIPS code (e.g. "17031").
+    statement: |
+      SELECT
+        LPAD(CAST(b.geo_id AS STRING), 11, '0') AS geo_id,
+        e.pm25_mean,
+        e.pm25_max,
+        e.days_over_12,
+        e.days_over_20,
+        e.days_over_25,
+        e.days_over_35
+      FROM `a4i_health.burden_tracts` b
+      LEFT JOIN `a4i_health.exposure_tracts` e
+        ON LPAD(CAST(b.geo_id AS STRING), 11, '0') = LPAD(CAST(e.geo_id AS STRING), 11, '0')
+      WHERE STARTS_WITH(LPAD(CAST(b.geo_id AS STRING), 11, '0'), @county_fips);
+
+toolsets:
+  van_planner_tools:
+    - get_tract_burden
+    - get_tract_access
+    - get_trend
+    - get_care_sites
+    - get_exposure_summary
+    - get_acs_demographics
