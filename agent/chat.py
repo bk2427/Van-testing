@@ -28,7 +28,10 @@ CHANGE_TYPES = {
     "logistics": "A specific Saturday won't work there (blocks that date)",
     "penalize": "Lower its priority",
     "exclude": "Take it out of both plans",
+    "spanish_materials": "Print Spanish posters and bilingual messages for this stop (materials only; the plan doesn't change)",
+    "materials_note": "Add a note to this stop's posters and van brief, e.g. bring masks or use the church lot (materials only)",
 }
+MATERIAL_TYPES = {"spanish_materials", "materials_note"}
 
 
 def _tracts(tool_context: ToolContext) -> list[dict[str, Any]]:
@@ -113,7 +116,8 @@ def propose_change(
 
     Args:
         neighborhood: Name, ZIP code, or tract number of the place the change is about.
-        change_type: One of 'low_turnout', 'logistics', 'penalize', 'exclude'.
+        change_type: One of 'low_turnout', 'logistics', 'penalize', 'exclude' (these change the plans),
+            or 'spanish_materials', 'materials_note' (these only change the posters and van briefs).
         note_text: Her words, e.g. "Nobody came last time" or "Street festival that day".
         saturday: For 'logistics' only, the blocked date as YYYY-MM-DD.
     """
@@ -140,6 +144,7 @@ def propose_change(
         confirmed=False,
     )
     proposal["change_description"] = CHANGE_TYPES[change_type]
+    proposal["materials_only"] = change_type in MATERIAL_TYPES
     tool_context.state["pending_field_input"] = proposal
     return {"status": "awaiting_confirmation", "proposal": proposal}
 
@@ -189,7 +194,10 @@ Rules:
    When asked "why X" or "why not X", look it up and explain using its strongest reasons, its
    need rank, and why_selected / why_not_selected. Mention the 40/35/25 weighting only if useful.
 2. When she shares field knowledge or asks for a change, call `propose_change`, then tell her in
-   one or two sentences what will happen and ask "Should I apply this?". If a safeguard warning comes
+   one or two sentences what will happen and ask "Should I apply this?". The page shows her Apply and
+   Cancel buttons for the pending change, so she can click instead of typing.
+   Requests about the materials (a Spanish poster for a stop, bring masks, a parking spot, a reminder for
+   the van team) use change_type 'spanish_materials' or 'materials_note'. They never change where the van goes. If a safeguard warning comes
    back (low turnout may be a language or internet barrier), explain it kindly and recommend keeping
    the place with bilingual paper and in-person outreach.
 3. Only call `confirm_change` after she clearly says yes. If she says no, call `cancel_change`.

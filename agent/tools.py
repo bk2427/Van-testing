@@ -702,7 +702,8 @@ def apply_field_input(
 ) -> dict[str, Any]:
     """Evaluate or apply a human field note with the low-turnout language safeguard.
 
-    rule_type: 'logistics' | 'low_turnout' | 'exclude' | 'penalize'
+    rule_type: 'logistics' | 'low_turnout' | 'exclude' | 'penalize' change the plans;
+    'spanish_materials' | 'materials_note' only change the posters and van briefs.
     Nothing modifies the plan unless confirmed=True.
     """
     tracts = {t["geo_id"]: t for t in score_tracts()["tracts"]}

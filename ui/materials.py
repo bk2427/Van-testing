@@ -21,7 +21,19 @@ RULE_WORDS = {
     "exclude": "Removed from both plans",
     "logistics": "Blocked that Saturday",
     "outreach_pivot_recommended": "Kept it, and switched to bilingual paper and in-person outreach (safeguard: low turnout may reflect a language or internet barrier)",
+    "spanish_materials": "Spanish posters and bilingual messages added (materials only)",
+    "materials_note": "Added to the posters and van brief (materials only)",
 }
+
+MATERIAL_RULES = {"spanish_materials", "materials_note"}
+
+
+def _stop_notes(approved: dict[str, Any], geo_id: str, rule: str) -> list[dict[str, Any]]:
+    return [n for n in approved.get("field_inputs") or [] if n.get("geo_id") == geo_id and n.get("rule_type") == rule]
+
+
+def _spanish_requested(approved: dict[str, Any], geo_id: str) -> bool:
+    return bool(_stop_notes(approved, geo_id, "spanish_materials"))
 
 WEIGHTS_TEXT = (
     "Unmet care need (40%): uninsured adults, missed checkups, high blood pressure, diabetes, asthma, COPD. "
@@ -126,7 +138,8 @@ def selection_analysis(approved: dict[str, Any], plan: dict[str, Any]) -> str:
     out.append("## 5. What the outreach lead added")
     notes = _human_notes(approved.get("field_inputs"))
     if notes:
-        out.append("These changes were discussed and confirmed before approval, and both plans were rebuilt with them:")
+        out.append("These changes were discussed and confirmed before approval. Plan changes rebuilt both plans; "
+                   "materials-only requests changed the posters and van briefs, not where the van goes:")
         for n in notes:
             when = f" ({_d(n['date'])})" if n.get("date") else ""
             out.append(f"- **{n.get('neighborhood') or n['geo_id']}{when}:** \"{n.get('note_text', '')}\" → {RULE_WORDS.get(n.get('rule_type'), n.get('rule_type'))}")
@@ -190,7 +203,8 @@ def posters(approved: dict[str, Any], plan: dict[str, Any]) -> str:
     }
     for s in approved["selected_plan"]["stops"]:
         op = s.get("operational_profile", {})
-        bilingual = any("Spanish" == l for l in op.get("languages", []))
+        asked = _spanish_requested(approved, s["geo_id"])
+        bilingual = asked or any("Spanish" == l for l in op.get("languages", []))
         place = s["neighborhood"]
         en_lead = " ".join(lead_en[h] for h in high if h in lead_en)
         es_lead = " ".join(lead_es[h] for h in high if h in lead_es)
@@ -198,7 +212,10 @@ def posters(approved: dict[str, Any], plan: dict[str, Any]) -> str:
         extra_es = " Pregunte por vacunas contra la gripe y revisión de la respiración." if high else ""
         out.append(f"## {_d(s['date'])}: {place}")
         out.append(f"**Outreach:** {op.get('recommended_channel', '')}. "
-                   + ("Print English and Spanish side by side." if bilingual else "Lead with English; have Spanish copies on hand."))
+                   + ("Print English and Spanish side by side." if bilingual else "Lead with English; have Spanish copies on hand.")
+                   + (" (Spanish requested by the outreach lead.)" if asked else ""))
+        for n in _stop_notes(approved, s["geo_id"], "materials_note"):
+            out.append(f"**Outreach lead's note:** {n.get('note_text', '')}")
         out.append("### Poster (English)")
         out.append(
             f"**FREE HEALTH CHECK THIS SATURDAY**\n\n"
@@ -245,7 +262,12 @@ def site_briefs(approved: dict[str, Any], plan: dict[str, Any]) -> str:
         )
         out.append(f"- **Screenings to prep:** blood pressure and blood sugar; most common modeled conditions here: {conds}")
         out.append(f"- **Setup:** {op.get('accessibility_setup', '')}")
-        out.append(f"- **Languages:** {', '.join(op.get('languages', ['English']))}")
+        langs = list(op.get("languages", ["English"]))
+        if _spanish_requested(approved, s["geo_id"]) and "Spanish" not in langs:
+            langs = ["English", "Spanish (requested by outreach lead)"]
+        out.append(f"- **Languages:** {', '.join(langs)}")
+        for n in _stop_notes(approved, s["geo_id"], "materials_note"):
+            out.append(f"- **Outreach lead's note:** {n.get('note_text', '')}")
         if s.get("timing_note"):
             out.append(f"- **Timing:** {s['timing_note']}")
         if refs:
@@ -280,8 +302,9 @@ def poster_pages(approved: dict[str, Any], plan: dict[str, Any]) -> list[dict[st
             "geo_id": s["geo_id"],
             "date": s["date"],
             "place": s["neighborhood"],
-            "languages": ["en", "es"] if "Spanish" in langs else ["en"],
-            "spanish_backup_recommended": "Spanish" not in langs,
+            "languages": ["en", "es"] if ("Spanish" in langs or _spanish_requested(approved, s["geo_id"])) else ["en"],
+            "spanish_backup_recommended": "Spanish" not in langs and not _spanish_requested(approved, s["geo_id"]),
+            "spanish_requested": _spanish_requested(approved, s["geo_id"]),
             "en": {
                 "weekday": d.strftime("%A"),
                 "month_day": d.strftime("%B %-d"),

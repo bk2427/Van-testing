@@ -150,6 +150,39 @@ class TestVanPlannerPipeline(unittest.TestCase):
             self.assertIn(heading, report)
         self.assertIn("never used to choose", report)
 
+    def test_chat_apply_button_spanish_poster(self):
+        """A Spanish-poster request from chat is applied by the Apply button and reaches the materials,
+        without changing where the van goes."""
+        import ui.app as ui_app
+        from agent.tools import apply_field_input
+        self.addCleanup(lambda: ui_app.SESSION_STATE.update(field_inputs=[]))
+
+        async def _run():
+            ui_app.SESSION_STATE["field_inputs"] = []
+            await ui_app.generate_plan(ui_app.PlanRequest(month="2027-01"))
+            await ui_app.approve_plan(ui_app.ApproveRequest(plan_choice="plan_a"))
+            stops_before = [s["geo_id"] for s in ui_app.SESSION_STATE["plan"]["plan_a_severity_first"]["stops"]]
+            target = stops_before[1]
+            pending = apply_field_input(geo_id=target, note_text="Families here asked for Spanish flyers",
+                                        rule_type="spanish_materials", confirmed=False)
+            pending["materials_only"] = True
+            await ui_app._set_chat_state({"pending_field_input": pending})
+            confirmed = await ui_app.chat_confirm(ui_app.ChatConfirmRequest())
+            approved = await ui_app.approve_plan(ui_app.ApproveRequest(plan_choice="plan_a"))
+            return stops_before, target, confirmed, approved
+
+        stops_before, target, confirmed, approved = asyncio.run(_run())
+        self.assertEqual(confirmed["status"], "committed")
+        self.assertEqual(confirmed["previously_approved"], "a")
+        self.assertTrue(confirmed["materials_only"])
+        stops_after = [s["geo_id"] for s in approved["approved_plan"]["selected_plan"]["stops"]]
+        self.assertEqual(stops_before, stops_after)
+        page = next(p for p in approved["poster_pages"] if p["geo_id"] == target)
+        self.assertEqual(page["languages"], ["en", "es"])
+        self.assertTrue(page["spanish_requested"])
+        self.assertIn("Spanish requested by the outreach lead", approved["deliverables"]["posters"])
+        self.assertIn("Families here asked for Spanish flyers", approved["deliverables"]["selection_analysis"])
+
     def test_chicago_labels_with_census_place_suffix(self):
         """The ZIP table spells places 'Chicago city'; Chicago stops must still get community-area names."""
         from agent.places import build_labels

@@ -162,6 +162,8 @@
                         <option value="logistics">A date won't work (construction, street event…)</option>
                         <option value="penalize">Lower its priority</option>
                         <option value="exclude">Take it out of the plan</option>
+                        <option value="spanish_materials">Print Spanish posters for this stop (materials only)</option>
+                        <option value="materials_note">Add a note to its posters and van brief (materials only)</option>
                       </select>
                     </div>
                     <div id="dateWrap" class="hidden">
@@ -606,6 +608,68 @@
       log.scrollTop = log.scrollHeight;
       return div;
     }
+    const RULE_LABEL = {
+      low_turnout: 'Lower its priority (low turnout)', penalize: 'Lower its priority', exclude: 'Remove it from both plans',
+      logistics: 'Block that Saturday', outreach_pivot_recommended: 'Keep it, switch to bilingual paper and in-person outreach',
+      spanish_materials: 'Print Spanish posters and bilingual messages for this stop',
+      materials_note: 'Add this note to the posters and van brief',
+    };
+
+    function showPendingCard(p) {
+      document.querySelectorAll('.pending-card').forEach(el => el.remove());
+      const safeguard = p.effective_rule === 'outreach_pivot_recommended';
+      const log = document.getElementById('chatLog');
+      const div = document.createElement('div');
+      div.className = 'pending-card flex';
+      div.innerHTML = `<div class="max-w-[85%] rounded-lg border-2 border-amber-300 bg-amber-50 px-3 py-2 text-sm">
+          <div class="text-[10px] uppercase tracking-wide font-bold text-amber-800">Waiting for your OK</div>
+          <div class="mt-1"><b>${esc(p.neighborhood || '')}${p.date ? ' · ' + esc(niceDate(p.date)) : ''}:</b> "${esc(p.note_text || '')}"</div>
+          <div class="text-xs text-slate-700 mt-0.5">→ ${esc(RULE_LABEL[p.effective_rule] || p.effective_rule)}${p.materials_only ? ' <span class="text-slate-500">(materials only; where the van goes doesn\'t change)</span>' : ''}</div>
+          ${safeguard ? `<div class="text-xs text-amber-900 mt-1">${esc(p.safeguard_warning || '')}</div>` : ''}
+          <div class="flex flex-wrap gap-1.5 mt-2">
+            <button onclick="confirmPending(true)" class="px-3 py-1.5 rounded-md bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800">${safeguard ? 'Keep it, change outreach (recommended)' : 'Apply'}</button>
+            ${safeguard ? '<button onclick="confirmPending(false)" class="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold">Lower its priority anyway</button>' : ''}
+            <button onclick="cancelPending()" class="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold">Cancel</button>
+          </div></div>`;
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    async function confirmPending(applySafeguard) {
+      document.querySelectorAll('.pending-card button').forEach(b => b.disabled = true);
+      const res = await fetch('/api/chat/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apply_safeguard: applySafeguard }) });
+      const data = await res.json();
+      document.querySelectorAll('.pending-card').forEach(el => el.remove());
+      if (data.status !== 'committed') { addBubble('bot', data.message || 'Nothing to apply.'); return; }
+      afterChatChange(data.data, data.previously_approved, data.materials_only);
+    }
+
+    async function cancelPending() {
+      await fetch('/api/chat/cancel', { method: 'POST' });
+      document.querySelectorAll('.pending-card').forEach(el => el.remove());
+      addBubble('bot', 'Okay, nothing changed.');
+    }
+
+    function afterChatChange(data, previouslyApproved, materialsOnly) {
+      const keep = previouslyApproved || chosenPlan;
+      currentData = data; chosenPlan = null;
+      renderDashboard(); openTab('discuss', false);
+      if (keep) { chosenPlan = keep; renderPlanCards(); showMapPlan(keep); updateApprove(); }
+      const had = !document.getElementById('deliverablesSection').classList.contains('hidden');
+      addBubble('bot', materialsOnly
+        ? '✅ Saved. Where the van goes didn\'t change; this goes into the posters and van briefs.'
+        : '✅ Both plans were rebuilt with your change. Scroll up to see them.');
+      const log = document.getElementById('chatLog');
+      const div = document.createElement('div');
+      div.className = 'flex';
+      div.innerHTML = keep
+        ? `<button onclick="approvePlan()" class="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-semibold hover:bg-slate-700">${had ? 'Update' : 'Create'} materials for Plan ${keep.toUpperCase()}</button>`
+        : `<div class="flex gap-1.5"><button onclick="choosePlan('a'); approvePlan()" class="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-semibold">Approve Plan A and create materials</button>
+           <button onclick="choosePlan('b'); approvePlan()" class="px-3 py-2 rounded-md border border-slate-300 bg-white text-xs font-semibold">Approve Plan B</button></div>`;
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
     function renderChatIntro() {
       const a = planObj('a').stops, b = planObj('b').stops;
       const runner = (planObj('a').runners_up || [])[0];
@@ -614,6 +678,7 @@
         runner ? `Why not ${runner.neighborhood}?` : null,
         'What changes between Plan A and Plan B?',
         `Nobody came to ${b[b.length - 1]?.neighborhood} last time`,
+        a[1] ? `Add a Spanish poster for ${a[1].neighborhood}` : null,
       ].filter(Boolean);
       document.getElementById('chatSuggestions').innerHTML = ideas.map(t =>
         `<button onclick="useSuggestion(this)" class="text-xs px-2.5 py-1 rounded-full border border-slate-300 bg-white hover:bg-slate-100">${esc(t)}</button>`).join('');
@@ -639,9 +704,9 @@
         thinking.remove();
         addBubble('bot', data.reply || '(no reply)');
         if (data.plan_updated && data.data) {
-          currentData = data.data; chosenPlan = null;
-          renderDashboard(); openTab('discuss', false);
-          addBubble('bot', '✅ Both plans were rebuilt with your change. Scroll up to see them.');
+          afterChatChange(data.data, null, false);
+        } else if (data.pending) {
+          showPendingCard(data.pending);
         }
       } catch (e) {
         thinking.remove(); addBubble('bot', 'Something went wrong reaching the server.');
@@ -859,7 +924,8 @@
     function renderPosterTools() {
       document.getElementById('posterRows').innerHTML = posterPages.map((p, i) => {
         const langs = p.languages.map(l => l === 'es' ? 'Spanish' : 'English').join(' + ');
-        const backup = p.spanish_backup_recommended ? ' <span class="text-teal-600">(Spanish backup optional)</span>' : '';
+        const backup = p.spanish_requested ? ' <span class="text-teal-600">(Spanish requested by you)</span>'
+                     : p.spanish_backup_recommended ? ' <span class="text-teal-600">(Spanish backup optional)</span>' : '';
         return `<div class="grid sm:grid-cols-[minmax(0,1.3fr)_7rem_minmax(0,1fr)] gap-2 items-center bg-white rounded-md border border-teal-100 px-3 py-2">
           <div class="text-xs"><b class="text-slate-800">${esc(p.en.weekday)}, ${esc(p.en.month_day)}</b> · ${esc(p.place)}<br><span class="text-slate-500">${langs}${backup}</span></div>
           <input id="pTime${i}" placeholder="Time, e.g. 10am–2pm" class="text-xs border border-slate-300 rounded px-2 py-1.5">

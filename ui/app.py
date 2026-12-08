@@ -255,6 +255,42 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
     return {"reply": reply, "plan_updated": False, "pending": done.state.get("pending_field_input")}
 
 
+class ChatConfirmRequest(BaseModel):
+    apply_safeguard: bool = True
+
+
+async def _set_chat_state(delta: dict[str, Any]) -> None:
+    runner, sess = await _chat_session()
+    await runner.session_service.append_event(sess, Event(author=chat_agent.name, actions=EventActions(state_delta=delta)))
+
+
+@app.post("/api/chat/confirm")
+async def chat_confirm(req: ChatConfirmRequest) -> dict[str, Any]:
+    """The Apply button: commit the chat's pending change without another model round-trip."""
+    runner, sess = await _chat_session()
+    pending = sess.state.get("pending_field_input")
+    if not pending:
+        return {"status": "error", "message": "There's no pending change to apply."}
+    rule = pending["effective_rule"]
+    if rule == "outreach_pivot_recommended" and not req.apply_safeguard:
+        rule = pending["requested_rule"]
+    committed = {**pending, "rule_type": rule, "confirmed": True, "source": "chat"}
+    committed.pop("prompt_to_user", None)
+    SESSION_STATE.setdefault("field_inputs", []).append(committed)
+    await _set_chat_state({"pending_field_input": None, "field_inputs": list(SESSION_STATE["field_inputs"])})
+    approved_key = (SESSION_STATE.get("approved_plan") or {}).get("selected_plan_key")
+    data = await _rebuild()
+    return {"status": "committed", "committed": committed, "data": data,
+            "materials_only": bool(pending.get("materials_only")),
+            "previously_approved": {"plan_a_severity_first": "a", "plan_b_reach_weighted": "b"}.get(approved_key)}
+
+
+@app.post("/api/chat/cancel")
+async def chat_cancel() -> dict[str, Any]:
+    await _set_chat_state({"pending_field_input": None})
+    return {"status": "cancelled"}
+
+
 @app.post("/api/chat/reset")
 async def chat_reset() -> dict[str, Any]:
     CHAT["runner"] = None
