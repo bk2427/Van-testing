@@ -29,7 +29,8 @@ from typing import Any
 
 from google.adk import Event, Workflow
 from google.adk.agents import Context, LlmAgent
-from google.adk.tools import AgentTool, ToolContext
+from google.adk.runners import InMemoryRunner
+from google.adk.tools import ToolContext
 from google.adk.workflow import START, node
 from pydantic import BaseModel, Field
 
@@ -221,8 +222,48 @@ plan_month_workflow = Workflow(
 
 
 # ---------------------------------------------------------------------------
-# Negotiation, Consent & Confirmation Function Tools (on Coordinator)
+# Workflow Runner Tool + Negotiation / Confirmation Tools (on Coordinator)
 # ---------------------------------------------------------------------------
+async def plan_month(
+    month: str,
+    tool_context: ToolContext,
+    county_fips: str = SETTINGS.county_fips,
+) -> dict[str, Any]:
+    """Run the parallel evidence -> planner -> audit/scale-check workflow for a month and sync state."""
+    runner = InMemoryRunner(agent=plan_month_workflow)
+    sub_session = await runner.session_service.create_session(
+        app_name=runner.app_name, user_id="workflow_runner"
+    )
+    state_delta = {
+        "input": json.dumps({"month": month, "county_fips": county_fips}),
+        "field_inputs": list(tool_context.state.get("field_inputs") or []),
+    }
+    async for _ in runner.run_async(
+        user_id="workflow_runner",
+        session_id=sub_session.id,
+        new_message=None,
+        state_delta=state_delta,
+    ):
+        pass
+
+    finished = await runner.session_service.get_session(
+        app_name=runner.app_name, user_id="workflow_runner", session_id=sub_session.id
+    )
+    for key in ("month", "burden", "access", "trend", "plan", "audit", "scale_check", "revision_history", "escalation"):
+        if key in finished.state:
+            tool_context.state[key] = finished.state[key]
+
+    return {
+        "month": finished.state.get("month"),
+        "plan": finished.state.get("plan"),
+        "audit": finished.state.get("audit"),
+        "scale_check": finished.state.get("scale_check"),
+        "revision_history": finished.state.get("revision_history"),
+        "escalation": finished.state.get("escalation"),
+        "trend": finished.state.get("trend"),
+    }
+
+
 def propose_field_note(
     geo_id: str,
     note_text: str,
@@ -425,15 +466,15 @@ root_agent = LlmAgent(
 You are Van Planner, helping Maria (Cook County community health outreach lead) plan 4 Saturday mobile screening stops for a month.
 
 Strict Rules:
-1. NEVER do arithmetic or invent numbers. Always call `plan_month_workflow` (passing JSON like `{"month": "2027-01"}`) and cite tool outputs. You may also use MCP Toolbox SQL tools (`get_care_sites`, `get_tract_burden`, `get_exposure_summary`, etc.) to answer Maria's ad-hoc follow-up questions about specific clinics or neighborhoods.
+1. NEVER do arithmetic or invent numbers. Always call `plan_month(month=...)` (e.g. `month="2027-01"`) and cite tool outputs. You may also use MCP Toolbox SQL tools (`get_care_sites`, `get_tract_burden`, `get_exposure_summary`, etc.) to answer Maria's ad-hoc follow-up questions about specific clinics or neighborhoods.
 2. Always present BOTH Plan A (Severity-First) and Plan B (Reach-Weighted) with exact dates, tracts, scores, and scale tags.
 3. Surface any `escalation` flags (equity audit < 0.80, tract ties, regional HSA respiratory surge) and ask Maria how she wants to proceed.
-4. Negotiation & Consent: When Maria asks a question ("why not Austin?") or shares field knowledge ("Cicero Ave has construction", "low turnout in Pilsen"), call `propose_field_note` first. NEVER change the plan until she explicitly says Yes—then call `confirm_field_note` and re-run `plan_month_workflow`.
+4. Negotiation & Consent: When Maria asks a question ("why not Austin?") or shares field knowledge ("Cicero Ave has construction", "low turnout in Pilsen"), call `propose_field_note` first. NEVER change the plan until she explicitly says Yes—then call `confirm_field_note` and re-run `plan_month`.
 5. Confirmation & Outputs: When Maria approves Plan A or Plan B, call `approve_schedule` and transfer to `communicator_agent` to generate the Monthly Plan Report, Bilingual (EN/ES) Outreach Kit, and Van Site Brief.
 6. Places, not people: never give medical advice to an individual.
 """,
     tools=[
-        AgentTool(agent=plan_month_workflow),
+        plan_month,
         propose_field_note,
         confirm_field_note,
         approve_schedule,

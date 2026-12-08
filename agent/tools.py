@@ -253,6 +253,8 @@ def build_schedules(
                 "pct_asthma": tract.get("pct_asthma"),
                 "pct_copd": tract.get("pct_copd"),
                 "hpsa_score": tract.get("hpsa_score", 0),
+                "centroid_lat": tract.get("centroid_lat"),
+                "centroid_lon": tract.get("centroid_lon"),
                 "operational_profile": stop_operational_profile(tract),
                 "scale": "census_tract (distances: straight-line upper bound to nearest federally recognized site)",
             })

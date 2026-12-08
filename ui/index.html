@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Van Planner — Cook County Mobile Screening</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans">
+  <header class="bg-slate-900 text-white px-6 py-4 flex flex-wrap items-center justify-between gap-4 shadow">
+    <div>
+      <h1 class="text-xl font-bold tracking-tight">Van Planner <span class="text-teal-400 font-normal">· Cook County, IL (17031)</span></h1>
+      <p class="text-xs text-slate-300">Multi-Agent Public Health Equity Broker · Places, not people · Python/SQL computes every number</p>
+    </div>
+    <div class="flex items-center gap-3">
+      <label class="text-xs text-slate-300" for="monthInput">Target Month</label>
+      <input id="monthInput" type="month" value="2027-01" class="bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm text-white" />
+      <button onclick="generatePlan()" id="planBtn" class="bg-teal-600 hover:bg-teal-500 text-white text-sm font-semibold px-4 py-1.5 rounded shadow">
+        Generate Plans
+      </button>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto p-6 space-y-6">
+    <!-- Escalation & Audit Banner -->
+    <section id="escalationBanner" class="hidden bg-amber-50 border-l-4 border-amber-500 p-4 rounded shadow-sm">
+      <h2 class="text-sm font-bold text-amber-900">Escalation Gate — Human Decision Needed</h2>
+      <ul id="escalationList" class="mt-1 text-xs text-amber-800 list-disc list-inside space-y-0.5"></ul>
+    </section>
+
+    <!-- Map + Plan A / Plan B -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <section class="lg:col-span-5 bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+        <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+          <h2 class="text-sm font-bold text-slate-800">Cook County Stop Map</h2>
+          <div class="flex gap-1.5 text-xs">
+            <button onclick="showMapPlan('a')" id="mapBtnA" class="px-2.5 py-1 rounded bg-teal-600 text-white font-medium">Plan A</button>
+            <button onclick="showMapPlan('b')" id="mapBtnB" class="px-2.5 py-1 rounded bg-slate-100 text-slate-700 font-medium">Plan B</button>
+          </div>
+        </div>
+        <div id="map" class="h-80 w-full z-0"></div>
+        <div id="trendNote" class="px-4 py-2.5 bg-slate-50 border-t border-slate-100 text-xs text-slate-600">
+          Select a month and click <b>Generate Plans</b> to load stops, equity audit, and regional context.
+        </div>
+      </section>
+
+      <section class="lg:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="bg-white rounded-lg border border-slate-200 shadow-sm p-4 flex flex-col justify-between">
+          <div>
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-teal-700">Plan A · Severity-First</span>
+              <span id="reachA" class="text-xs text-slate-500"></span>
+            </div>
+            <p class="text-xs text-slate-500 mt-0.5">Protects highest-deprivation pockets (40/35/25 score)</p>
+            <div id="stopsA" class="mt-3 space-y-2 text-xs"></div>
+          </div>
+          <button onclick="approvePlan('plan_a')" class="mt-4 w-full bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold py-2 rounded">
+            Approve Plan A &amp; Generate Outputs
+          </button>
+        </div>
+
+        <div class="bg-white rounded-lg border border-slate-200 shadow-sm p-4 flex flex-col justify-between">
+          <div>
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-blue-700">Plan B · Reach-Weighted</span>
+              <span id="reachB" class="text-xs text-slate-500"></span>
+            </div>
+            <p class="text-xs text-slate-500 mt-0.5">Balances severity with estimated uninsured reached</p>
+            <div id="stopsB" class="mt-3 space-y-2 text-xs"></div>
+          </div>
+          <button onclick="approvePlan('plan_b')" class="mt-4 w-full bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold py-2 rounded">
+            Approve Plan B &amp; Generate Outputs
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Audit Disagreement + Runners-Up + Negotiation -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- Visible Multi-Agent Audit & Self-Rejection -->
+      <section class="lg:col-span-6 bg-white rounded-lg border border-slate-200 shadow-sm p-4 space-y-3">
+        <h2 class="text-sm font-bold text-slate-800">Context-Isolated Equity Audit &amp; Self-Rejection Loop</h2>
+        <div id="revisionBox" class="text-xs bg-slate-50 p-2.5 rounded border border-slate-200 text-slate-600">
+          No run yet.
+        </div>
+        <div id="auditTable" class="overflow-x-auto text-xs"></div>
+        <div class="pt-2 border-t border-slate-100">
+          <h3 class="text-xs font-bold text-slate-700 mb-1">Runners-Up ("Why not this neighborhood?")</h3>
+          <div id="runnersUp" class="text-xs text-slate-600 space-y-1"></div>
+        </div>
+      </section>
+
+      <!-- Negotiation & Explicit Consent -->
+      <section class="lg:col-span-6 bg-white rounded-lg border border-slate-200 shadow-sm p-4 space-y-3">
+        <h2 class="text-sm font-bold text-slate-800">Negotiation &amp; Field Knowledge (Explicit Consent)</h2>
+        <p class="text-xs text-slate-500">Nothing changes the plan until you review the restatement and confirm.</p>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <label class="block text-slate-600 mb-1">Tract / Neighborhood</label>
+            <select id="noteTract" class="w-full border border-slate-300 rounded px-2 py-1.5">
+              <option value="17031843900">Pilsen (17031843900)</option>
+              <option value="17031251900">Austin (17031251900)</option>
+              <option value="17031836800">West Garfield Park (17031836800)</option>
+              <option value="17031301200">Little Village (17031301200)</option>
+              <option value="17031829000">Ford Heights (17031829000)</option>
+              <option value="17031826800">Harvey (17031826800)</option>
+              <option value="17031460500">South Chicago (17031460500)</option>
+              <option value="17031814500">Cicero Border (17031814500)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-600 mb-1">Rule Type</label>
+            <select id="noteRule" class="w-full border border-slate-300 rounded px-2 py-1.5">
+              <option value="low_turnout">Low Turnout (checks language/internet)</option>
+              <option value="logistics">Logistics / Construction (no penalty)</option>
+              <option value="exclude">Exclude Tract</option>
+            </select>
+          </div>
+        </div>
+        <input id="noteText" type="text" placeholder="e.g., Nobody came to Pilsen last month / Cicero Ave has construction"
+          class="w-full border border-slate-300 rounded px-3 py-1.5 text-xs" />
+        <button onclick="proposeNote()" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3 py-1.5 rounded">
+          Propose Field Note
+        </button>
+
+        <div id="proposalBox" class="hidden bg-blue-50 border border-blue-200 rounded p-3 text-xs space-y-2">
+          <p id="proposalText" class="text-blue-900 font-medium"></p>
+          <div class="flex gap-2">
+            <button onclick="confirmNote(true)" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1 rounded font-semibold">Yes — Add &amp; Recalculate</button>
+            <button onclick="cancelNote()" class="bg-white border border-slate-300 text-slate-700 px-3 py-1 rounded">No — Keep Plan Unchanged</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Approved Deliverables -->
+    <section id="deliverablesSection" class="hidden bg-white rounded-lg border border-slate-200 shadow-sm p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+        <h2 class="text-sm font-bold text-slate-800">Approved Clinic Plan Deliverables</h2>
+        <div class="flex gap-1.5 text-xs">
+          <button onclick="showDeliverable('monthly_plan_report')" class="deliv-tab px-3 py-1 rounded bg-slate-900 text-white">Monthly Plan Report</button>
+          <button onclick="showDeliverable('neighborhood_outreach_kit')" class="deliv-tab px-3 py-1 rounded bg-slate-100 text-slate-700">Outreach Kit (EN/ES)</button>
+          <button onclick="showDeliverable('van_site_brief')" class="deliv-tab px-3 py-1 rounded bg-slate-100 text-slate-700">Van Site Brief</button>
+        </div>
+      </div>
+      <pre id="deliverableContent" class="whitespace-pre-wrap text-xs text-slate-700 bg-slate-50 p-4 rounded border border-slate-200 font-sans leading-relaxed"></pre>
+    </section>
+  </main>
+
+  <script>
+    let currentData = null;
+    let currentDeliverables = null;
+    let activeMapPlan = 'a';
+
+    const map = L.map('map').setView([41.78, -87.68], 10);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+    let markersLayer = L.layerGroup().addTo(map);
+
+    async function generatePlan() {
+      const btn = document.getElementById('planBtn');
+      btn.disabled = true;
+      btn.textContent = 'Running...';
+      try {
+        const month = document.getElementById('monthInput').value || '2027-01';
+        const res = await fetch('/api/plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ month })
+        });
+        currentData = await res.json();
+        renderDashboard();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Generate Plans';
+      }
+    }
+
+    function renderDashboard() {
+      if (!currentData || !currentData.plan) return;
+      const { plan, audit, revision_history, escalation, trend } = currentData;
+
+      // Escalation banner
+      const escBanner = document.getElementById('escalationBanner');
+      const escList = document.getElementById('escalationList');
+      if (escalation && escalation.needs_escalation) {
+        escBanner.classList.remove('hidden');
+        escList.innerHTML = escalation.reasons.map(r => `<li>${r}</li>`).join('');
+      } else {
+        escBanner.classList.add('hidden');
+      }
+
+      // Stops A & B
+      renderStops('stopsA', 'reachA', plan.plan_a_severity_first, 'teal');
+      renderStops('stopsB', 'reachB', plan.plan_b_reach_weighted, 'blue');
+      showMapPlan(activeMapPlan);
+
+      // Trend + Air note
+      const air = trend?.air_quality_12km_grid;
+      document.getElementById('trendNote').innerHTML =
+        `<b>Regional HSA Trend:</b> Escalate=${trend?.escalate ?? false} · ` +
+        `<b>12 km PM2.5 Grid:</b> p90/p10=${air?.p90_to_p10_ratio ?? 'N/A'}× (county messaging only, never neighborhood ranking)`;
+
+      // Revision history & Audit
+      document.getElementById('revisionBox').innerHTML =
+        `<b>Workflow Revisions:</b> ` +
+        (revision_history || []).map(r => `Attempt ${r.attempt}: <b>${r.status}</b>`).join(' → ');
+
+      const comp = audit?.plan_a_audit?.group_comparison || {};
+      const rows = Object.entries(comp).map(([g, v]) =>
+        `<tr class="border-t border-slate-100">
+          <td class="py-1 font-medium capitalize">${g.replace('_pop', '')}</td>
+          <td class="py-1">${v.plan_share_pct}%</td>
+          <td class="py-1">${v.county_share_pct}%</td>
+          <td class="py-1 font-bold ${v.below_0_80_threshold ? 'text-red-600' : 'text-teal-700'}">${v.representation_ratio ?? 'N/A'} ${v.below_0_80_threshold ? '(&lt; 0.80)' : ''}</td>
+        </tr>`
+      ).join('');
+      document.getElementById('auditTable').innerHTML = `
+        <table class="w-full text-left">
+          <thead><tr class="text-slate-500"><th>Group</th><th>Plan A %</th><th>County %</th><th>Ratio</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+
+      const runners = plan.plan_a_severity_first.runners_up || [];
+      document.getElementById('runnersUp').innerHTML = runners.map(r =>
+        `<div><b>${r.neighborhood}</b> (${r.geo_id}): Score ${r.need_score} — ${r.why_not_selected}</div>`
+      ).join('') || '<div>None</div>';
+    }
+
+    function renderStops(elId, reachId, planObj, color) {
+      document.getElementById(reachId).textContent = `~${planObj.total_est_uninsured_reached.toLocaleString()} uninsured`;
+      document.getElementById(elId).innerHTML = planObj.stops.map(s => `
+        <div class="p-2 rounded border border-slate-100 bg-slate-50">
+          <div class="font-semibold text-slate-800">Sat ${s.date} · ${s.neighborhood}</div>
+          <div class="text-slate-600">Need: <b>${s.need_score}</b> · Uninsured: ${s.pct_uninsured}% · Safety-net: ${s.km_to_safety_net} km (upper bound)</div>
+        </div>
+      `).join('');
+    }
+
+    function showMapPlan(which) {
+      activeMapPlan = which;
+      document.getElementById('mapBtnA').className = which === 'a' ? 'px-2.5 py-1 rounded bg-teal-600 text-white font-medium' : 'px-2.5 py-1 rounded bg-slate-100 text-slate-700 font-medium';
+      document.getElementById('mapBtnB').className = which === 'b' ? 'px-2.5 py-1 rounded bg-blue-600 text-white font-medium' : 'px-2.5 py-1 rounded bg-slate-100 text-slate-700 font-medium';
+      markersLayer.clearLayers();
+      if (!currentData?.plan) return;
+      const stops = which === 'a' ? currentData.plan.plan_a_severity_first.stops : currentData.plan.plan_b_reach_weighted.stops;
+      const coords = [];
+      stops.forEach(s => {
+        if (s.centroid_lat && s.centroid_lon) {
+          coords.push([s.centroid_lat, s.centroid_lon]);
+          L.circleMarker([s.centroid_lat, s.centroid_lon], {
+            radius: 9,
+            color: which === 'a' ? '#0f766e' : '#2563eb',
+            fillOpacity: 0.75
+          }).bindPopup(`<b>Sat ${s.date}: ${s.neighborhood}</b><br/>Need: ${s.need_score}<br/>Uninsured: ${s.pct_uninsured}%<br/>Safety-net: ${s.km_to_safety_net} km (upper bound)`).addTo(markersLayer);
+        }
+      });
+      if (coords.length) map.fitBounds(coords, { padding: [30, 30] });
+    }
+
+    async function proposeNote() {
+      const geo_id = document.getElementById('noteTract').value;
+      const rule_type = document.getElementById('noteRule').value;
+      const note_text = document.getElementById('noteText').value || 'Field note added by outreach lead';
+      const res = await fetch('/api/propose_note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ geo_id, rule_type, note_text })
+      });
+      const data = await res.json();
+      document.getElementById('proposalText').textContent = data.prompt_to_user;
+      document.getElementById('proposalBox').classList.remove('hidden');
+    }
+
+    async function confirmNote(overridePivot) {
+      const res = await fetch('/api/confirm_note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ override_to_outreach_pivot: overridePivot })
+      });
+      currentData = await res.json();
+      document.getElementById('proposalBox').classList.add('hidden');
+      renderDashboard();
+    }
+
+    function cancelNote() {
+      document.getElementById('proposalBox').classList.add('hidden');
+    }
+
+    async function approvePlan(planChoice) {
+      const res = await fetch('/api/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan_choice: planChoice })
+      });
+      const data = await res.json();
+      currentDeliverables = data.deliverables;
+      document.getElementById('deliverablesSection').classList.remove('hidden');
+      showDeliverable('monthly_plan_report');
+      document.getElementById('deliverablesSection').scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function showDeliverable(key) {
+      if (!currentDeliverables) return;
+      document.getElementById('deliverableContent').textContent = currentDeliverables[key] || '';
+    }
+  </script>
+</body>
+</html>
