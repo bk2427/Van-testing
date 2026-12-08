@@ -1,4 +1,4 @@
-google-adk>=2.1.0
+google-adk>=2.7.0,<3.0  # 2.7.0 is the version the README verified; <3 guards against breaking API changes
 google-cloud-bigquery>=3.25.0
 pydantic>=2.7.0
 python-dotenv>=1.0.0

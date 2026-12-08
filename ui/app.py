@@ -239,7 +239,7 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
     except Exception as exc:  # surface model/config problems in the chat instead of a 500
         msg = str(exc)
         if "NOT_FOUND" in msg or "404" in msg:
-            msg = (f"the model '{SETTINGS.model_name}' isn't available at location '{os.environ.get('GOOGLE_CLOUD_LOCATION')}'. "
+            msg = (f"the model '{SETTINGS.fast_model}' isn't available at location '{os.environ.get('GOOGLE_CLOUD_LOCATION')}'. "
                    "Gemini 3.x needs ADK_MODEL_LOCATION=global in agent/.env (the default). Restart the app after changing it.")
         elif "PERMISSION_DENIED" in msg or "403" in msg:
             msg = "this project isn't allowed to call the model. Check that the Vertex AI API is enabled for the project."

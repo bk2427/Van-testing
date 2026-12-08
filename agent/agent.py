@@ -132,6 +132,7 @@ async def plan_and_validate(ctx: Context) -> Event:
     scored = score_tracts(fips)
     seasonal = (ctx.state.get("trend") or {}).get("seasonal")
     plan_payload = build_schedules(month, scored["tracts"], field_inputs, seasonal=seasonal)
+    plan_payload["data_guards"] = scored.get("data_guards", {})
 
     # Context-isolated Equity Audit (sees demographics the Planner never sees). REPORT-ONLY:
     # its result is shown, never fed back into the ranking. Feeding it back would make race a
@@ -207,6 +208,23 @@ async def plan_and_validate(ctx: Context) -> Event:
             ),
             "action": "If you know one works better on the ground, use 'Discuss or adjust' to swap it in.",
             "summary": f"{names} scored within the margin of error of the last stop; your local knowledge can decide.",
+        })
+
+    chosen = plan_payload["plan_a_severity_first"]["stops"] + plan_payload["plan_b_reach_weighted"]["stops"]
+    border = list({s["geo_id"]: s for s in chosen if s.get("border_clinic_closer")}.values())
+    if border:
+        names = _and([s["neighborhood"] for s in border[:3]])
+        notices.append({
+            "level": "info",
+            "kind": "border",
+            "title": f"A clinic across the county line is closer for {names}",
+            "detail": (
+                "The nearest clinic that serves uninsured patients is outside the county and at least "
+                f"{SETTINGS.border_flag_km:g} km closer than the nearest one inside it. Distances already use the closer clinic, "
+                "so the ranking is not inflated by the county line."
+            ),
+            "action": "The site brief lists that clinic for referrals; check that it accepts people from this county.",
+            "summary": "The closest safety-net clinic is just over the county line; referrals point there.",
         })
 
     if trend.get("escalate"):
@@ -406,7 +424,7 @@ def approve_schedule(
 # ---------------------------------------------------------------------------
 equity_auditor_agent = LlmAgent(
     name="equity_auditor_agent",
-    model=SETTINGS.model_name,
+    model=SETTINGS.reasoning_model,
     include_contents="none",  # Structural isolation: cannot see Planner's reasoning
     description="Context-isolated equity auditor: checks whether the plan followed need or a proxy, using demographics the planner never sees.",
     instruction="""
@@ -428,7 +446,7 @@ Rules:
 
 scale_checker_agent = LlmAgent(
     name="scale_checker_agent",
-    model=SETTINGS.model_name,
+    model=SETTINGS.reasoning_model,
     description="Strict epidemiological scale reviewer that hedges, cites, and refuses overreach.",
     instruction="""
 You are the Clinical & Statistical Scale Reviewer.
@@ -441,13 +459,15 @@ Rules:
 - Every tract statistic must be labeled 'census tract (CDC PLACES modeled)' or 'straight-line upper bound to nearest federally recognized site'.
 - Respiratory trends from disease_weekly are 'multi-county Health Service Area (regional)' — REFUSE any neighborhood-level respiratory claim.
 - Air quality (PM2.5) is a '12 km modeling grid' — REFUSE any neighborhood-level air ranking.
-""",
+- HPSA_SCORE is a federal designation, per tract where one exists. A NULL `hpsa_score` means 'no active federal designation', NEVER 'no shortage'.
+- Tracts under {min_res} residents are excluded from ranking (`plan.data_guards`); say so if asked why a place is missing.
+""".replace("{min_res}", str(SETTINGS.min_residents)),
     output_key="scale_review",
 )
 
 communicator_agent = LlmAgent(
     name="communicator_agent",
-    model=SETTINGS.model_name,
+    model=SETTINGS.balanced_model,
     description="Warm, bilingual (English & Spanish) outreach writer that produces the 3 post-approval deliverables.",
     instruction="""
 You are the Community Outreach Communicator.
@@ -466,7 +486,8 @@ Produce all THREE deliverables using ONLY numbers present in `approved_plan` (ne
    - 2-week-out and week-of timing checklist (incorporating regional respiratory lead-ins if `trend.escalate` is true).
 3. **Van Site Brief** (for the nurse practitioner & driver):
    - Stop profile (places, not patients): uninsured 18-64, no-vehicle & lack-of-transport, `pct_age_65_plus`, `pct_limited_english`.
-   - Top screenings to prep (BP, diabetes, asthma/COPD).
+   - Top screenings to prep (BP, diabetes, asthma/COPD), plus `operational_profile.recommended_shift` and `clinical_loadout`.
+   - Federal shortage status (`hpsa_score`; NULL means no active designation, not no shortage), clinic supply within 5 km (`safety_net_sites_5km`, `safety_net_hours_5km`), and `border_clinic_closer` when the nearest clinic is across the county line.
    - 3 nearest safety-net referral sites from `referrals_by_stop` with `TOT_OPER_HR_PER_WEEK` and `SITE_POP_TYP_DESC`.
 """,
     output_key="outputs",
@@ -511,7 +532,7 @@ def _build_mcp_tools() -> list[Any]:
 # ---------------------------------------------------------------------------
 root_agent = LlmAgent(
     name="van_planner_coordinator",
-    model=SETTINGS.model_name,
+    model=SETTINGS.balanced_model,
     description="Coordinator for Cook County Mobile Screening Van Planner.",
     instruction="""
 You are Van Planner, helping Maria (Cook County community health outreach lead) plan 4 Saturday mobile screening stops for a month.

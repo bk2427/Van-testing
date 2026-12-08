@@ -236,5 +236,57 @@ class TestVanPlannerPipeline(unittest.TestCase):
         self.assertTrue(changed["csv"].startswith("Budget estimate"))
 
 
+    def test_data_guards_population_hpsa_border_and_supply(self):
+        from unittest import mock
+        import agent.tools as T
+        from agent.fixtures import MOCK_BURDEN_TRACTS, MOCK_CARE_SITES_STATE, MOCK_TRACT_ACCESS
+
+        burden = [dict(r) for r in MOCK_BURDEN_TRACTS]
+        burden[0] = {**burden[0], "svi_total_pop": 120}            # nearly empty tract
+        access = [dict(r) for r in MOCK_TRACT_ACCESS]
+        for a in access:
+            a["hpsa_score"] = None                                   # undesignated ...
+        access[2]["hpsa_score"] = 21.0                               # ... except one tract
+        first = burden[1]
+        # Hospital right next to tract 2 must NOT count as a safety-net clinic; an FQHC
+        # just across the county line, closer than the in-county one, must.
+        sites = [dict(x) for x in MOCK_CARE_SITES_STATE] + [
+            {"site_name": "Big Hospital", "site_kind": "Hospital", "address": "x",
+             "lat": first["centroid_lat"], "lon": first["centroid_lon"], "TOT_OPER_HR_PER_WEEK": 168},
+            {"site_name": "Over-the-line FQHC", "site_kind": "FQHC", "address": "y",
+             "lat": first["centroid_lat"] + 0.0004, "lon": first["centroid_lon"], "TOT_OPER_HR_PER_WEEK": 40},
+        ]
+        T._SCORE_CACHE.clear()
+        try:
+            with mock.patch.object(T, "fetch_tract_burden", return_value=burden), \
+                 mock.patch.object(T, "fetch_tract_access", return_value=access), \
+                 mock.patch.object(T, "fetch_care_sites_state", return_value=sites):
+                res = T.score_tracts("17031")
+        finally:
+            T._SCORE_CACHE.clear()
+        ids = {t["geo_id"]: t for t in res["tracts"]}
+        self.assertNotIn(burden[0]["geo_id"], ids)                   # under 250 residents
+        self.assertEqual(res["data_guards"]["excluded_low_population_tracts"], 1)
+        self.assertTrue(res["data_guards"]["hpsa_in_access_pillar"])
+        t = ids[first["geo_id"]]
+        self.assertNotEqual(t["nearest_site_name"], "Big Hospital")  # safety-net only
+        self.assertEqual(t["nearest_site_name"], "Over-the-line FQHC")
+        self.assertLess(t["km_to_safety_net"], 1.1)
+        self.assertTrue(t["border_clinic_closer"])
+        self.assertGreaterEqual(t["safety_net_sites_5km"], 1)
+        self.assertIsNone(t["hpsa_score"])                           # no designation stays NULL
+        self.assertFalse(t["hpsa_designated"])
+        self.assertTrue(ids[access[2]["geo_id"]]["hpsa_designated"])
+
+    def test_site_brief_has_ops_plan_and_outreach_thresholds(self):
+        from agent.tools import stop_operational_profile
+        op = stop_operational_profile({"pct_limited_english": 6.0, "pct_no_internet": 13.0, "pct_diabetes": 12.0,
+                                       "pct_high_bp": 30.0, "pct_checkup": 80.0, "pct_uninsured": 20.0})
+        self.assertIn("Spanish", op["languages"])                    # 5% threshold
+        self.assertIn("Paper flyers", op["recommended_channel"])    # 12% threshold
+        self.assertIn("enrollment navigator", op["recommended_shift"])
+        self.assertTrue(any("Chronic-disease kit" in k for k in op["clinical_loadout"]))
+
+
 if __name__ == "__main__":
     unittest.main()

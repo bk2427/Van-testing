@@ -205,6 +205,18 @@ def funding_report(approved: dict[str, Any], plan: dict[str, Any], tracts: list[
         "| Figure | Level | Measured or modeled |",
         "|---|---|---|",
     ] + [f"| {a} | {b} | {c} |" for a, b, c in SCALE_ROWS]
+    g = plan.get("data_guards") or {}
+    if g:
+        lines += ["", "**Data checks applied before ranking:**"]
+        lines.append(f"- {g.get('excluded_low_population_tracts', 0)} tract(s) with fewer than {g.get('min_residents', 250)} residents "
+                     "(parks, airports, industrial land) were left out: too few people to serve, and their rates are unstable.")
+        if g.get("hpsa_in_access_pillar"):
+            lines.append(f"- {g.get('hpsa_designated_tracts', 0)} tract(s) carry a live federal shortage-area (HPSA) designation; "
+                         "each tract's own score counts for 20% of the access part of the need score. No designation is not proof of enough providers.")
+        else:
+            lines.append("- This county has no live federal shortage-area designations, so the access score uses distance alone.")
+        lines.append(f"- Distances use the nearest clinic that serves uninsured patients statewide, so {g.get('border_clinic_closer_tracts', 0)} "
+                     "tract(s) where a clinic across the county line is closer are not made to look farther than they are.")
 
     lines += [
         "",

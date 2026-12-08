@@ -160,28 +160,59 @@ def fetch_tract_access(county_fips: str | None = None) -> list[dict[str, Any]]:
     if _use_mock():
         return [dict(r) for r in MOCK_TRACT_ACCESS]
     t = "tract_access"
-    score = _find("shortage_areas", "HPSA_SCORE")
-    status = _find("shortage_areas", "HPSA_STATUS_DESC")
+    try:  # an absent shortage_areas table means "no designations here", not a failed plan
+        score = _find("shortage_areas", "HPSA_SCORE")
+        geo = _find("shortage_areas", "GEO_ID")
+        status = _find("shortage_areas", "HPSA_STATUS_DESC")
+    except RuntimeError:
+        score = geo = status = None
     status_filter = f"AND s.`{status[0]}` != 'Proposed For Withdrawal'" if status else ""
-    # Shortage areas are county-wide designations here, so every tract in the
-    # county gets the county's highest live HPSA score.
-    hpsa = (
-        f"(SELECT MAX(SAFE_CAST(s.`{score[0]}` AS FLOAT64)) FROM {_table('shortage_areas')} s "
-        f"WHERE TRUE {status_filter})"
-        if score
-        else "CAST(NULL AS FLOAT64)"
-    )
+    # shortage_areas is mixed-grain: GEO_ID is an 11-character tract for tract-level designations
+    # and the 5-digit county for a county-wide one. Each tract gets its own highest live score
+    # (aggregated first, so a tract in two designations never duplicates rows); a county-wide
+    # designation applies to every tract. A tract with neither stays NULL: "no active federal
+    # designation", which is not the same as "no shortage".
+    if score and geo:
+        gid = f"TRIM(CAST(s.`{geo[0]}` AS STRING))"
+        sc = f"SAFE_CAST(s.`{score[0]}` AS FLOAT64)"
+        hpsa_cte = f"""
+      hpsa_tract AS (
+        SELECT {gid} AS geo_id, MAX({sc}) AS hpsa_tract
+        FROM {_table('shortage_areas')} s
+        WHERE LENGTH({gid}) = 11 AND {sc} IS NOT NULL {status_filter}
+        GROUP BY 1
+      ),
+      hpsa_county AS (
+        SELECT MAX({sc}) AS hpsa_county
+        FROM {_table('shortage_areas')} s
+        WHERE {gid} = @county_fips AND {sc} IS NOT NULL {status_filter}
+      ),"""
+        hpsa_cols = """
+        GREATEST(COALESCE(h.hpsa_tract, -1), COALESCE(hc.hpsa_county, -1)) AS hpsa_raw"""
+        hpsa_join = """
+      LEFT JOIN hpsa_tract h ON h.geo_id = a.a_geo
+      CROSS JOIN hpsa_county hc"""
+    else:
+        hpsa_cte, hpsa_cols, hpsa_join = "", "\n        CAST(-1 AS FLOAT64) AS hpsa_raw", ""
     sql = f"""
+      WITH {hpsa_cte}
+      access AS (
+        SELECT {_geo('a')} AS a_geo, a.*
+        FROM {_table(t)} a
+        WHERE STARTS_WITH({_geo('a')}, @county_fips)
+      )
       SELECT
-        {_geo('a')} AS geo_id,
+        a.a_geo AS geo_id,
         {_num(t, 'a', 'km_to_any_care', 'km_to_any_care', sentinel=False)},
         {_num(t, 'a', 'km_to_safety_net', 'km_to_safety_net', sentinel=False)},
-        {_num(t, 'a', 'extra_km_if_uninsured', 'extra_km_if_uninsured', sentinel=False)},
-        COALESCE({hpsa}, 0) AS hpsa_score
-      FROM {_table(t)} a
-      WHERE STARTS_WITH({_geo('a')}, @county_fips)
+        {_num(t, 'a', 'extra_km_if_uninsured', 'extra_km_if_uninsured', sentinel=False)},{hpsa_cols}
+      FROM access a{hpsa_join}
     """
-    return _run_bq(sql, {"county_fips": fips})
+    rows = _run_bq(sql, {"county_fips": fips})
+    for r in rows:
+        raw = r.pop("hpsa_raw", None)
+        r["hpsa_score"] = raw if raw is not None and raw >= 0 else None
+    return rows
 
 
 def fetch_care_sites_state() -> list[dict[str, Any]]:

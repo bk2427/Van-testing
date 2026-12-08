@@ -97,6 +97,9 @@ def look_up_neighborhood(query: str, tool_context: ToolContext) -> dict[str, Any
                 "pct_no_vehicle": t.get("pct_no_vehicle"),
                 "est_uninsured_adults": t.get("est_uninsured_pop"),
                 "nearest_safety_net_clinic": t.get("nearest_site_name"),
+                "federal_shortage_score_0_25": t.get("hpsa_score"),
+                "safety_net_clinics_within_5km": t.get("safety_net_sites_5km"),
+                "nearest_clinic_is_across_county_line": t.get("border_clinic_closer"),
             },
             "strongest_reasons": why_selected(t),
             "in_plans": _plan_membership(tool_context, t["geo_id"]),
@@ -179,7 +182,7 @@ def cancel_change(tool_context: ToolContext) -> dict[str, Any]:
 
 chat_agent = LlmAgent(
     name="van_planner_chat",
-    model=SETTINGS.model_name,
+    model=SETTINGS.fast_model,
     description="Answers questions about the current van plans and records field knowledge with explicit consent.",
     instruction="""
 You are Van Planner's assistant, talking with an outreach lead who decides where a mobile health

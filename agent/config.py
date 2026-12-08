@@ -33,6 +33,13 @@ class Settings:
         "bigquery-public-data.census_bureau_acs.censustract_2020_5yr",
     )
     model_name: str = os.getenv("ADK_MODEL", "gemini-3.6-flash")
+    # Optional per-role model tiers. Each defaults to ADK_MODEL, so nothing changes unless set.
+    #   fast      -> planning chat (short, frequent turns)
+    #   balanced  -> communicator + coordinator (writing materials)
+    #   reasoning -> equity auditor + scale checker (careful, hedged judgment)
+    fast_model: str = os.getenv("ADK_FAST_MODEL", "") or os.getenv("ADK_MODEL", "gemini-3.6-flash")
+    balanced_model: str = os.getenv("ADK_BALANCED_MODEL", "") or os.getenv("ADK_MODEL", "gemini-3.6-flash")
+    reasoning_model: str = os.getenv("ADK_REASONING_MODEL", "") or os.getenv("ADK_MODEL", "gemini-3.6-flash")
     toolbox_url: str = os.getenv("TOOLBOX_URL", "")
     use_mock_data: bool = os.getenv("USE_MOCK_DATA", "0") == "1"
 
@@ -46,8 +53,17 @@ class Settings:
     trend_z_threshold: float = 1.5        # Trailing 8-week mean + 1.5 SD
     max_plan_revisions: int = 3
     workflow_timeout_sec: float = 120.0
-    limited_english_pivot_pct: float = 15.0
-    no_internet_paper_pct: float = 15.0
+    # Outreach triggers (change materials only, never which stops are picked).
+    # 5% limited English is the usual threshold for translating public notices (e.g. HUD LEP
+    # safe harbor uses 5%); 12% without internet means a meaningful share will miss texts/social.
+    limited_english_pivot_pct: float = 5.0
+    no_internet_paper_pct: float = 12.0
+
+    # Data quality guards
+    min_residents: int = 250              # tracts below this are not residential enough to site a van
+    border_flag_km: float = 1.5           # a clinic across the county line is this much closer
+    supply_radius_km: float = 5.0         # safety-net clinics + weekly hours within this radius
+    hpsa_access_weight: float = 0.20      # share of the access pillar from the federal HPSA score
 
 
 SETTINGS = Settings()

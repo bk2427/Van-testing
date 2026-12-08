@@ -261,7 +261,26 @@ def site_briefs(approved: dict[str, Any], plan: dict[str, Any]) -> str:
             f"{_fmt(s.get('pct_no_vehicle'), '%')} of households have no car; {_fmt(s.get('pct_limited_english'), '%')} of households have limited English"
         )
         out.append(f"- **Screenings to prep:** blood pressure and blood sugar; most common modeled conditions here: {conds}")
+        if op.get("recommended_shift"):
+            out.append(f"- **Suggested hours:** {op['recommended_shift']}")
+        for k in op.get("clinical_loadout") or []:
+            out.append(f"- **Pack:** {k}")
         out.append(f"- **Setup:** {op.get('accessibility_setup', '')}")
+        if op.get("recommended_channel"):
+            out.append(f"- **Get the word out:** {op['recommended_channel']}")
+        if s.get("hpsa_designated") and s.get("hpsa_score") is not None:
+            out.append(f"- **Federal shortage area:** yes, HPSA score {int(s['hpsa_score'])} of 25 (higher means a worse shortage of primary-care providers)")
+        elif "hpsa_designated" in s:
+            out.append("- **Federal shortage area:** no active designation (that is not proof there are enough providers)")
+        if s.get("safety_net_sites_5km") is not None:
+            hrs = s.get("safety_net_hours_5km") or 0
+            n5 = s["safety_net_sites_5km"]
+            out.append("- **Clinic capacity nearby:** no safety-net clinic within 5 km, so referrals will mean a trip" if n5 == 0 else
+                       f"- **Clinic capacity nearby:** {n5} safety-net clinic site{'s' if n5 != 1 else ''} within 5 km"
+                       f"{', about ' + str(int(hrs)) + ' open hours a week combined' if hrs else ''}")
+        if s.get("border_clinic_closer"):
+            out.append(f"- **Across the county line:** the nearest safety-net clinic is outside the county and "
+                       f"{s.get('cross_border_km_saved')} km closer than the nearest in-county one; refer there when it is easier to reach.")
         langs = list(op.get("languages", ["English"]))
         if _spanish_requested(approved, s["geo_id"]) and "Spanish" not in langs:
             langs = ["English", "Spanish (requested by outreach lead)"]
@@ -288,7 +307,7 @@ LEAD_ES = {"Flu": "Llegó la temporada de gripe.", "RSV": "El RSV está circulan
 def poster_pages(approved: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, Any]]:
     """Structured content for the printable posters: one entry per stop, with the languages to print.
 
-    Spanish is required where 15%+ of households have limited English (the stop's operational
+    Spanish is required where 5%+ of households have limited English (the stop's operational
     profile lists it); elsewhere it is a recommended backup the user can switch on.
     """
     high = (plan.get("seasonal") or {}).get("high_viruses") or []

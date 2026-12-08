@@ -72,32 +72,58 @@ def score_tracts(county_fips: str | None = None) -> dict[str, Any]:
     return _SCORE_CACHE[fips]
 
 
+SAFETY_NET_KINDS = {"FQHC", "Health Center site"}  # same definition tract_access uses
+
+
+def _safety_net_sites(sites: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Clinics that see uninsured patients on a sliding scale. Falls back to every site only if
+    the loader left site_kind empty, so a schema gap never empties the border check."""
+    sn = [s for s in sites if (s.get("site_kind") or "") in SAFETY_NET_KINDS]
+    return sn or sites
+
+
 def _score_tracts(county_fips: str | None = None) -> dict[str, Any]:
-    """Compute the 40 / 35 / 25 Need Score for every tract in the county.
+    """Compute the 40 / 35 / 25 Need Score for every residential tract in the county.
 
     - 40% Unmet Care Need (uninsured 18-64, missed checkups, diabetes, high BP, asthma, COPD)
-    - 35% Safety-Net Access Gap (border-checked km_to_safety_net + extra_km_if_uninsured)
+    - 35% Safety-Net Access Gap: border-checked km to a safety-net clinic + extra km if uninsured,
+      plus the tract's own federal HPSA score (20% of the pillar) when the county has live designations
     - 25% Mobility Barrier (no_vehicle, lack_transport, mobility_crudeprev_)
+
+    Tracts with fewer than SETTINGS.min_residents residents (parks, airports, industrial land) are
+    left out: there is nobody there to serve, and their rates are unstable.
     """
     burden = fetch_tract_burden(county_fips)
     access = {r["geo_id"]: r for r in fetch_tract_access(county_fips)}
-    sites = fetch_care_sites_state()
+    sites = _safety_net_sites(fetch_care_sites_state())
+    radius = SETTINGS.supply_radius_km
 
     merged: list[dict[str, Any]] = []
+    excluded_low_pop: list[str] = []
     for b in burden:
         gid = b["geo_id"]
+        pop = b.get("svi_total_pop")
+        if pop is not None and pop < SETTINGS.min_residents:
+            excluded_low_pop.append(gid)
+            continue
         a = access.get(gid, {})
         lat, lon = b.get("centroid_lat"), b.get("centroid_lon")
 
-        # Border check against care_sites_state (all federally recognized safety-net sites)
-        km_sn = a.get("km_to_safety_net")
+        # Border check against care_sites_state: the nearest safety-net clinic may sit across the county line.
+        km_in_county = a.get("km_to_safety_net")
+        km_sn = km_in_county
         nearest_site_name = None
+        sites_5km, hours_5km = None, None
         if lat is not None and lon is not None and sites:
-            nearest = min(sites, key=lambda s: _haversine_km(lat, lon, s["lat"], s["lon"]))
-            state_min = _haversine_km(lat, lon, nearest["lat"], nearest["lon"])
+            dists = [(_haversine_km(lat, lon, st["lat"], st["lon"]), st) for st in sites]
+            state_min, nearest = min(dists, key=lambda x: x[0])
             nearest_site_name = nearest.get("site_name")
             if km_sn is None or state_min < km_sn:
                 km_sn = round(state_min, 2)
+            near = [st for d, st in dists if d <= radius]
+            sites_5km = len(near)
+            hours_5km = round(sum(float(st.get("TOT_OPER_HR_PER_WEEK") or 0) for st in near), 1)
+        saved = round(km_in_county - km_sn, 2) if (km_in_county is not None and km_sn is not None) else 0.0
 
         km_any = a.get("km_to_any_care")
         extra_km = max(0.0, round((km_sn or 0.0) - (km_any or 0.0), 2)) if km_sn is not None else a.get("extra_km_if_uninsured")
@@ -107,9 +133,17 @@ def _score_tracts(county_fips: str | None = None) -> dict[str, Any]:
             "nearest_site_name": nearest_site_name,
             "km_to_any_care": km_any,
             "km_to_safety_net": km_sn,
+            "km_to_safety_net_in_county": km_in_county,
+            "cross_border_km_saved": max(0.0, saved),
+            "border_clinic_closer": saved >= SETTINGS.border_flag_km,
             "extra_km_if_uninsured": extra_km,
-            "hpsa_score": a.get("hpsa_score", 0),
+            "safety_net_sites_5km": sites_5km,
+            "safety_net_hours_5km": hours_5km,
+            "hpsa_score": a.get("hpsa_score"),
+            "hpsa_designated": a.get("hpsa_score") is not None,
         })
+
+    county_has_hpsa = any(r["hpsa_designated"] for r in merged)
 
     # Normalize each sub-metric to [0, 1] inside its pillar
     n_unins = _rank_normalize([r.get("pct_uninsured") for r in merged])
@@ -129,7 +163,14 @@ def _score_tracts(county_fips: str | None = None) -> dict[str, Any]:
     scored = []
     for i, r in enumerate(merged):
         unmet_need = (n_unins[i] + n_check[i] + n_diab[i] + n_bp[i] + n_asth[i] + n_copd[i]) / 6.0
-        access_gap = (n_km_sn[i] + n_gap[i]) / 2.0
+        if county_has_hpsa:
+            # Federal HPSA score (0-25) folds in provider ratio, poverty and travel time. An
+            # undesignated tract counts as 0 here, but is reported as "no designation", not "no shortage".
+            hpsa_norm = min(1.0, max(0.0, float(r.get("hpsa_score") or 0) / 25.0))
+            w = SETTINGS.hpsa_access_weight
+            access_gap = (1 - w) * (n_km_sn[i] + n_gap[i]) / 2.0 + w * hpsa_norm
+        else:
+            access_gap = (n_km_sn[i] + n_gap[i]) / 2.0
         mobility = (n_noveh[i] + n_lacktr[i] + n_mob[i]) / 3.0
         need_score = round(
             WEIGHTS.unmet_need * unmet_need
@@ -173,6 +214,13 @@ def _score_tracts(county_fips: str | None = None) -> dict[str, Any]:
         "weights": {"unmet_need": WEIGHTS.unmet_need, "access_gap": WEIGHTS.access_gap, "mobility_barrier": WEIGHTS.mobility_barrier},
         "tract_count": len(scored),
         "tracts": scored,
+        "data_guards": {
+            "min_residents": SETTINGS.min_residents,
+            "excluded_low_population_tracts": len(excluded_low_pop),
+            "hpsa_in_access_pillar": county_has_hpsa,
+            "hpsa_designated_tracts": sum(1 for r in scored if r["hpsa_designated"]),
+            "border_clinic_closer_tracts": sum(1 for r in scored if r["border_clinic_closer"]),
+        },
     }
 
 
@@ -203,6 +251,9 @@ def why_selected(tract: dict[str, Any], limit: int = 3) -> list[str]:
         add("safety_net_km", f"{tract['km_to_safety_net']} km to the nearest clinic that serves uninsured patients")
     if tract.get("pct_no_vehicle") is not None:
         add("no_vehicle", f"{tract['pct_no_vehicle']}% of households have no car")
+    hpsa = tract.get("hpsa_score")
+    if hpsa is not None and hpsa >= 14:
+        reasons.append((0.70 + hpsa / 100.0, f"federally designated primary-care shortage area (HPSA score {int(hpsa)} of 25)"))
 
     reasons.sort(key=lambda r: r[0], reverse=True)
     out = [r[1] for r in reasons[:limit]]
@@ -442,7 +493,13 @@ def build_schedules(
                 "pct_high_bp": tract.get("pct_high_bp"),
                 "pct_asthma": tract.get("pct_asthma"),
                 "pct_copd": tract.get("pct_copd"),
-                "hpsa_score": tract.get("hpsa_score", 0),
+                "hpsa_score": tract.get("hpsa_score"),
+                "hpsa_designated": tract.get("hpsa_designated", False),
+                "km_to_safety_net_in_county": tract.get("km_to_safety_net_in_county"),
+                "cross_border_km_saved": tract.get("cross_border_km_saved"),
+                "border_clinic_closer": tract.get("border_clinic_closer", False),
+                "safety_net_sites_5km": tract.get("safety_net_sites_5km"),
+                "safety_net_hours_5km": tract.get("safety_net_hours_5km"),
                 "centroid_lat": tract.get("centroid_lat"),
                 "centroid_lon": tract.get("centroid_lon"),
                 "zip_code": tract.get("zip_code"),
@@ -836,7 +893,7 @@ def nearby_referrals(geo_id: str, limit: int = 3) -> dict[str, Any]:
     if not tract or tract.get("centroid_lat") is None:
         return {"geo_id": geo_id, "referrals": []}
 
-    sites = fetch_care_sites_state()
+    sites = _safety_net_sites(fetch_care_sites_state())
     ranked = []
     for s in sites:
         km = _haversine_km(tract["centroid_lat"], tract["centroid_lon"], s["lat"], s["lon"])
@@ -877,11 +934,43 @@ def stop_operational_profile(tract: dict[str, Any]) -> dict[str, Any]:
         key=lambda x: x[1],
         reverse=True,
     )
+    unins = tract.get("pct_uninsured") or 0.0
+    diab = tract.get("pct_diabetes") or 0.0
+    bp = tract.get("pct_high_bp") or 0.0
+    chk = tract.get("pct_checkup")
+    missed = round(100.0 - chk, 1) if chk is not None else 0.0
+    asthma = tract.get("pct_asthma") or 0.0
+    copd = tract.get("pct_copd") or 0.0
+
+    # Shift timing within the van's Saturday schedule.
+    if age_65 >= 18.0:
+        shift = f"Early Saturday (about 9am-1pm) with Medicare navigation: {age_65:.1f}% of residents are 65+."
+    elif unins >= 15.0:
+        shift = (f"Saturday late morning to afternoon (about 10am-4pm) with an ACA/Medicaid enrollment "
+                 f"navigator: {unins:.1f}% of working-age adults are uninsured.")
+    else:
+        shift = "Saturday daytime (about 9am-3pm) with sliding-scale clinic navigation."
+
+    # Preventive screening kit only: no individual triage or prescribing.
+    loadout: list[str] = []
+    if diab >= 11.0 or bp >= 32.0 or missed >= 25.0:
+        loadout.append(f"Chronic-disease kit: blood pressure cuffs, A1C/glucose finger-sticks, primary-care referral cards "
+                       f"(diabetes {diab:.1f}%, high blood pressure {bp:.1f}%, no checkup last year {missed:.1f}%).")
+    if asthma >= 10.0 or copd >= 6.5:
+        loadout.append(f"Breathing kit: asthma education, inhaler-spacer checks, peak-flow meter "
+                       f"(asthma {asthma:.1f}%, COPD {copd:.1f}%).")
+    if mob >= 14.0 or age_65 >= 18.0:
+        loadout.append(f"Accessibility: wheelchair ramp, seated intake, local ride coordination (mobility difficulty {mob:.1f}%).")
+    if not loadout:
+        loadout.append("General screening kit: blood pressure, glucose/A1C, and safety-net clinic referral cards.")
+
     return {
         "languages": languages,
         "recommended_channel": channel,
         "accessibility_setup": accessibility,
         "top_modeled_conditions": [{"condition": c, "modeled_pct": v} for c, v in conditions[:3]],
+        "recommended_shift": shift,
+        "clinical_loadout": loadout,
     }
 
 
