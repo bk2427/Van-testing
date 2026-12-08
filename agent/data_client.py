@@ -233,6 +233,38 @@ def fetch_disease_weekly(county_fips: str | None = None) -> list[dict[str, Any]]
     return _run_bq(sql, {"county_fips_int": fips_int})
 
 
+@lru_cache(maxsize=None)
+def fetch_tract_places(county_fips: str | None = None) -> tuple[dict[str, Any], ...]:
+    """ZIP code and USPS city for each tract centroid (Census ZCTA boundaries, public domain).
+
+    Used only to give stops a name people recognize. Returns () if the lookup is
+    unavailable, so labels fall back to tract numbers instead of failing the plan.
+    """
+    fips = (county_fips or SETTINGS.county_fips).zfill(5)
+    if _use_mock():
+        return ()
+    t = "burden_tracts"
+    lat = _find(t, "centroid_lat", "latitude", "lat")
+    lon = _find(t, "centroid_lon", "longitude", "lon")
+    if not lat or not lon:
+        return ()
+    sql = f"""
+      SELECT
+        {_geo('b')} AS geo_id,
+        z.zip_code,
+        z.city
+      FROM {_table(t)} b
+      JOIN `bigquery-public-data.geo_us_boundaries.zip_codes` z
+        ON ST_CONTAINS(z.zip_code_geom, ST_GEOGPOINT(SAFE_CAST(b.`{lon[0]}` AS FLOAT64), SAFE_CAST(b.`{lat[0]}` AS FLOAT64)))
+      WHERE STARTS_WITH({_geo('b')}, @county_fips)
+    """
+    try:
+        return tuple(_run_bq(sql, {"county_fips": fips}))
+    except Exception as exc:  # labels are a convenience; never fail planning over them
+        print(f"[van-planner] ZIP lookup unavailable, using tract labels: {exc}")
+        return ()
+
+
 def fetch_acs_demographics(county_fips: str | None = None) -> list[dict[str, Any]]:
     """AUDITOR ONLY: never call this from Planner tools."""
     fips = (county_fips or SETTINGS.county_fips).zfill(5)

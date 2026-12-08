@@ -43,6 +43,7 @@ from .tools import (
     exposure_summary,
     nearby_referrals,
     score_tracts,
+    seasonal_outlook,
     trend_summary,
 )
 
@@ -100,11 +101,13 @@ async def gather_trend(ctx: Context) -> Event:
     if isinstance(raw_input, str):
         raw_input = json.loads(raw_input)
     fips = raw_input.get("county_fips", SETTINGS.county_fips)
+    month = raw_input.get("month", "2027-01")
     resp = trend_summary(fips)
     air = exposure_summary(fips)
     ctx.state["trend"] = {
         **resp,
         "air_quality_12km_grid": air,
+        "seasonal": seasonal_outlook(month, fips),
     }
     return Event(message="Regional HSA respiratory trend and 12 km PM2.5 grid summarized.")
 
@@ -112,6 +115,10 @@ async def gather_trend(ctx: Context) -> Event:
 # ---------------------------------------------------------------------------
 # Planner + Bounded Audit / Scale-Check Node
 # ---------------------------------------------------------------------------
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
 @node
 async def plan_and_validate(ctx: Context) -> Event:
     raw_input = ctx.state.get("input", {})
@@ -122,6 +129,7 @@ async def plan_and_validate(ctx: Context) -> Event:
     field_inputs = list(ctx.state.get("field_inputs") or [])
 
     scored = score_tracts(fips)
+    seasonal = (ctx.state.get("trend") or {}).get("seasonal")
     revisions: list[dict[str, Any]] = []
     current_notes = list(field_inputs)
     plan_payload: dict[str, Any] = {}
@@ -129,7 +137,7 @@ async def plan_and_validate(ctx: Context) -> Event:
     scale_payload: dict[str, Any] = {}
 
     for attempt in range(1, SETTINGS.max_plan_revisions + 1):
-        plan_payload = build_schedules(month, scored["tracts"], current_notes)
+        plan_payload = build_schedules(month, scored["tracts"], current_notes, seasonal=seasonal)
 
         # Context-isolated Equity Audit (sees demographics Planner never sees)
         audit_a = equity_audit(plan_payload["plan_a_severity_first"]["stops"], fips)
@@ -185,30 +193,13 @@ async def plan_and_validate(ctx: Context) -> Event:
     trend = ctx.state.get("trend", {})
     notices: list[dict[str, str]] = []
 
-    if audit_payload.get("any_disparity_flagged"):
-        def _groups(audit: dict[str, Any]) -> list[str]:
-            return [
-                g.replace("_pop", "").title()
-                for g, v in audit.get("group_comparison", {}).items()
-                if v.get("below_0_80_threshold")
-            ]
-        parts = []
-        for label, key in (("Plan A", "plan_a_audit"), ("Plan B", "plan_b_audit")):
-            groups = _groups(audit_payload.get(key, {}))
-            if groups:
-                parts.append(f"{label} reaches fewer {', '.join(groups)} residents than their share of the county")
-        tries = len(revisions)
+    if seasonal and seasonal.get("respiratory_season"):
         notices.append({
-            "level": "review",
-            "kind": "equity",
-            "title": "Check who each plan reaches",
-            "detail": (
-                "; ".join(parts) + ". "
-                "This is not a data error. Four stops can't mirror a whole county, and targeting the highest-need "
-                "neighborhoods usually means some groups are under-represented. "
-                + (f"The equity check tried {tries} versions of the plan and this was the closest it got. " if tries > 1 else "")
-            ),
-            "action": "Open 'Who each plan reaches' below and make sure no group you serve is being left out.",
+            "level": "info",
+            "kind": "seasonal",
+            "title": f"{seasonal['month_name']} is usually {_and(seasonal['high_viruses'])} season here",
+            "detail": seasonal["summary"],
+            "action": "The materials lead with this, and the stop with the most asthma and COPD lands on the historically busiest Saturday.",
         })
 
     ties = plan_payload.get("ties_detected") or []
@@ -232,7 +223,8 @@ async def plan_and_validate(ctx: Context) -> Event:
             if v.get("above_baseline_and_rising")
         ]
         if rising:
-            names = " and ".join(n for n, _ in rising)
+            labels = [n for n, _ in rising]
+            names = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
             figures = "; ".join(
                 f"{n}: {v['latest_pct']}% of ER visits last week vs. a recent norm of ~{v['trailing_8wk_mean']}%"
                 for n, v in rising
@@ -240,7 +232,7 @@ async def plan_and_validate(ctx: Context) -> Event:
             notices.append({
                 "level": "info",
                 "kind": "respiratory",
-                "title": f"{names} {'is' if len(rising) == 1 else 'are'} rising in the region",
+                "title": f"{names} {'is' if len(rising) == 1 else 'are'} rising in the region right now",
                 "detail": (
                     f"{figures}. This covers several counties, so it says nothing about a specific "
                     "neighborhood and doesn't change where the van goes."
@@ -383,7 +375,7 @@ def approve_schedule(
     if not plan:
         return {"status": "error", "message": "No plan generated yet. Run plan_month_workflow first."}
 
-    key = "plan_a_severity_first" if "a" in plan_choice.lower() else "plan_b_reach_weighted"
+    key = "plan_b_reach_weighted" if plan_choice.strip().lower() in ("b", "plan_b", "plan b") else "plan_a_severity_first"
     chosen = plan[key]
     referrals_by_stop = {
         stop["geo_id"]: nearby_referrals(stop["geo_id"], limit=3)

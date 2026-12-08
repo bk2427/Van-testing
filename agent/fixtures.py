@@ -245,14 +245,26 @@ MOCK_CARE_SITES_STATE = [
 
 
 def build_mock_trends() -> list[dict]:
-    """24-week mock HSA series ending in a mild RSV uptick."""
-    start = date(2026, 7, 5)
+    """~3 years of weekly mock HSA data with winter flu/RSV seasons, ending in a mild RSV uptick.
+
+    Newest week first, like the BigQuery query. Seasonal shapes are illustrative, not real data.
+    """
+    import math
+
+    end = date(2026, 12, 19)
+    weeks = 156
     rows = []
-    for i in range(24):
-        wk = start + timedelta(weeks=i)
-        covid = 1.4 + (0.05 if i > 20 else 0.0)
-        flu = 0.8 + (0.15 * max(0, i - 18))
-        rsv = 0.4 + (0.35 * max(0, i - 20))  # Recent upward slope in RSV
+    for i in range(weeks):
+        wk = end - timedelta(weeks=weeks - 1 - i)
+        doy = wk.timetuple().tm_yday
+        winter = math.cos(2 * math.pi * (doy - 20) / 365.0)      # peaks around Jan 20
+        late_fall = math.cos(2 * math.pi * (doy - 350) / 365.0)  # peaks mid-December
+        summer = math.cos(2 * math.pi * (doy - 225) / 365.0)     # peaks mid-August
+        covid = 1.2 + 0.35 * max(0.0, winter) + 0.25 * max(0.0, summer)
+        flu = 0.3 + 2.2 * max(0.0, winter) ** 3
+        rsv = 0.2 + 1.1 * max(0.0, late_fall) ** 4
+        if i >= weeks - 3:  # recent upward slope in RSV for the trend alert
+            rsv += 0.35 * (i - (weeks - 4))
         rows.append({
             "week_end": wk.isoformat(),
             "percent_visits_covid": round(covid, 2),

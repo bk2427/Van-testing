@@ -112,5 +112,20 @@ class TestVanPlannerPipeline(unittest.TestCase):
         self.assertEqual(root_agent.name, "van_planner_coordinator")
 
 
+    def test_ui_approve_plan_b_and_materials(self):
+        """Approving Plan B must return Plan B, and materials must name places, not tract IDs."""
+        import ui.app as ui_app
+
+        async def _run():
+            await ui_app.generate_plan(ui_app.PlanRequest(month="2027-01"))
+            return await ui_app.approve_plan(ui_app.ApproveRequest(plan_choice="plan_b"))
+
+        res = asyncio.run(_run())
+        self.assertEqual(res["approved_plan"]["selected_plan_key"], "plan_b_reach_weighted")
+        self.assertEqual(set(res["deliverables"]), {"selection_analysis", "posters", "site_briefs"})
+        for text in res["deliverables"].values():
+            self.assertNotIn("17031", text)
+
+
 if __name__ == "__main__":
     unittest.main()

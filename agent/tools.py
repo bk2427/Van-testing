@@ -14,12 +14,14 @@ from typing import Any
 from .config import SETTINGS, WEIGHTS
 from .data_client import (
     fetch_acs_demographics,
+    fetch_tract_places,
     fetch_care_sites_state,
     fetch_disease_weekly,
     fetch_exposure_tracts,
     fetch_tract_access,
     fetch_tract_burden,
 )
+from .places import build_labels
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -59,7 +61,18 @@ def saturdays_in_month(month_str: str) -> list[str]:
     return sats[:4]
 
 
+_SCORE_CACHE: dict[str, dict[str, Any]] = {}
+
+
 def score_tracts(county_fips: str | None = None) -> dict[str, Any]:
+    """Cached wrapper: the source tables are static snapshots, so score each county once per process."""
+    fips = (county_fips or SETTINGS.county_fips).zfill(5)
+    if fips not in _SCORE_CACHE:
+        _SCORE_CACHE[fips] = _score_tracts(fips)
+    return _SCORE_CACHE[fips]
+
+
+def _score_tracts(county_fips: str | None = None) -> dict[str, Any]:
     """Compute the 40 / 35 / 25 Need Score for every tract in the county.
 
     - 40% Unmet Care Need (uninsured 18-64, missed checkups, diabetes, high BP, asthma, COPD)
@@ -91,7 +104,6 @@ def score_tracts(county_fips: str | None = None) -> dict[str, Any]:
 
         merged.append({
             **b,
-            "neighborhood": b.get("neighborhood") or _tract_label(gid),
             "nearest_site_name": nearest_site_name,
             "km_to_any_care": km_any,
             "km_to_safety_net": km_sn,
@@ -149,21 +161,19 @@ def score_tracts(county_fips: str | None = None) -> dict[str, Any]:
         })
 
     scored.sort(key=lambda x: x["need_score"], reverse=True)
+    labels = build_labels(scored, fetch_tract_places(county_fips), county_fips or SETTINGS.county_fips)
     for rank, t in enumerate(scored, start=1):
         t["county_rank"] = rank
+        place = labels.get(t["geo_id"], {})
+        t["neighborhood"] = place.get("name") or t.get("neighborhood") or t["geo_id"]
+        t["zip_code"] = place.get("zip_code")
+        t["tract_number"] = place.get("tract")
     return {
         "scale": "census_tract",
         "weights": {"unmet_need": WEIGHTS.unmet_need, "access_gap": WEIGHTS.access_gap, "mobility_barrier": WEIGHTS.mobility_barrier},
         "tract_count": len(scored),
         "tracts": scored,
     }
-
-
-def _tract_label(geo_id: str) -> str:
-    """'17031838800' -> 'Tract 8388' (the census tract number people see on maps)."""
-    gid = str(geo_id).zfill(11)
-    whole, suffix = int(gid[5:9]), gid[9:]
-    return f"Tract {whole}" if suffix == "00" else f"Tract {whole}.{suffix}"
 
 
 def _standing(p: float) -> str:
@@ -227,6 +237,81 @@ def _close_calls(stops: list[dict[str, Any]], runners_up: list[dict[str, Any]]) 
     return calls
 
 
+NEED_MEASURES = [
+    # key, label, unit, higher_is_worse
+    ("pct_uninsured", "Adults 18-64 without health insurance", "%", True),
+    ("pct_checkup", "Adults who had a routine checkup last year", "%", False),
+    ("pct_high_bp", "Adults with high blood pressure", "%", True),
+    ("pct_diabetes", "Adults with diabetes", "%", True),
+    ("km_to_safety_net", "Distance to a clinic that serves uninsured patients", " km", True),
+    ("pct_no_vehicle", "Households without a car", "%", True),
+    ("pct_age_65_plus", "Residents 65 and older", "%", True),
+    ("pct_limited_english", "Households with limited English", "%", True),
+    ("pct_no_internet", "Households without internet", "%", True),
+]
+
+
+def _need_profile(rows: list[dict[str, Any]], county: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Average of each need measure across `rows`; with `county`, also how the plan compares."""
+    out: dict[str, Any] = {}
+    for key, label, unit, worse_high in NEED_MEASURES:
+        vals = [r[key] for r in rows if r.get(key) is not None]
+        avg = round(statistics.mean(vals), 1) if vals else None
+        entry: dict[str, Any] = {"label": label, "unit": unit, "avg": avg, "higher_is_worse": worse_high}
+        if county is not None:
+            c = county.get(key, {}).get("avg")
+            entry["county_avg"] = c
+            if avg is not None and c:
+                ratio = round(avg / c, 2)
+                entry["ratio_to_county"] = ratio
+                entry["more_need_than_county"] = ratio > 1 if worse_high else ratio < 1
+        out[key] = entry
+    if county is not None:
+        pop = sum(int(r.get("svi_total_pop") or 0) for r in rows)
+        out["_people"] = {
+            "residents": pop,
+            "uninsured_adults": sum(int(r.get("est_uninsured_pop") or 0) for r in rows),
+            "seniors_65_plus": int(round(sum((r.get("svi_total_pop") or 0) * (r.get("pct_age_65_plus") or 0) / 100 for r in rows))),
+        }
+    return out
+
+
+def _assign_dates(
+    chosen: list[dict[str, Any]],
+    dates: list[str],
+    seasonal: dict[str, Any] | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Map each chosen tract to a Saturday.
+
+    Default: rank order (best stop first). In respiratory season, the stops with the
+    highest modeled asthma + COPD rates go on the Saturdays that have historically seen
+    the most respiratory ER visits in the region.
+    """
+    date_for = {t["geo_id"]: dates[i % len(dates)] for i, t in enumerate(chosen)}
+    notes: dict[str, str] = {}
+    weights = (seasonal or {}).get("saturday_respiratory_index") or {}
+    if not (seasonal and seasonal.get("respiratory_season") and weights):
+        return date_for, notes
+
+    usable = [d for d in dates if d in weights][: len(chosen)]
+    if len(usable) < len(chosen):
+        return date_for, notes
+    by_weight = sorted(usable, key=lambda d: weights[d], reverse=True)
+
+    def resp(t: dict[str, Any]) -> float:
+        return float(t.get("pct_asthma") or 0) + float(t.get("pct_copd") or 0)
+
+    by_resp = sorted(chosen, key=resp, reverse=True)
+    for t, d in zip(by_resp, by_weight):
+        date_for[t["geo_id"]] = d
+    top = by_resp[0]
+    notes[top["geo_id"]] = (
+        f"Scheduled on {date.fromisoformat(by_weight[0]).strftime('%B %-d')}, historically the busiest respiratory week of the month in this region, "
+        f"because it has the highest modeled asthma + COPD rate of the four stops."
+    )
+    return date_for, notes
+
+
 def check_ties(scored_tracts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Flag adjacent ranked tracts whose score delta is within tolerance."""
     ordered = sorted(scored_tracts, key=lambda x: x["need_score"], reverse=True)
@@ -250,8 +335,13 @@ def build_schedules(
     month: str,
     scored_tracts: list[dict[str, Any]],
     field_inputs: list[dict[str, Any]] | None = None,
+    seasonal: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build Plan A (Severity-First) and Plan B (Reach-Weighted) for 4 Saturdays."""
+    """Build Plan A (Severity-First) and Plan B (Reach-Weighted) for 4 Saturdays.
+
+    `seasonal` (from seasonal_outlook) only affects WHEN each chosen stop happens, never
+    WHICH tracts are chosen: regional ER data cannot rank neighborhoods.
+    """
     dates = saturdays_in_month(month)
     notes = field_inputs or []
 
@@ -259,6 +349,7 @@ def build_schedules(
     blocked_dates = {n["date"] for n in notes if n.get("rule_type") == "logistics" and n.get("date")}
     # A confirmed "low turnout" note lowers priority the same way an explicit penalty does.
     penalties: dict[str, float] = {}
+    auto_revised = {n["geo_id"] for n in notes if str(n.get("note_text", "")).startswith("Auto-revision") and n.get("geo_id")}
     for n in notes:
         if n.get("rule_type") in ("penalize", "low_turnout") and n.get("geo_id"):
             penalties[n["geo_id"]] = penalties.get(n["geo_id"], 0.0) + float(n.get("penalty", 0.15))
@@ -281,6 +372,7 @@ def build_schedules(
         skipped: list[dict[str, Any]] = []
         for rank_idx, c in enumerate(candidates, start=1):
             if len(chosen) >= len(dates):
+                revised = c["geo_id"] in auto_revised and c["need_score"] >= min((x["need_score"] for x in chosen), default=0)
                 skipped.append({
                     "rank": rank_idx,
                     "geo_id": c["geo_id"],
@@ -292,8 +384,13 @@ def build_schedules(
                     "nearest_site_name": c.get("nearest_site_name"),
                     "centroid_lat": c.get("centroid_lat"),
                     "centroid_lon": c.get("centroid_lon"),
-                    "reason_code": "rank",
-                    "why_not_selected": f"Ranked #{rank_idx} in this plan's order; only {len(dates)} Saturdays are available.",
+                    "reason_code": "fairness_revision" if revised else "rank",
+                    "why_not_selected": (
+                        "Would have made the cut, but the fairness check asked the planner to try a different neighborhood "
+                        "in its place this month."
+                        if revised
+                        else f"Ranked #{rank_idx} in this plan's order; only {len(dates)} Saturdays are available."
+                    ),
                 })
                 continue
             lat, lon = c.get("centroid_lat"), c.get("centroid_lon")
@@ -322,9 +419,10 @@ def build_schedules(
             chosen.append(c)
 
         available_dates = [d for d in dates if d not in blocked_dates] or dates
+        date_for, timing_note = _assign_dates(chosen, available_dates, seasonal)
         stops = []
         for idx, tract in enumerate(chosen):
-            sat_date = available_dates[idx % len(available_dates)]
+            sat_date = date_for[tract["geo_id"]]
             stops.append({
                 "saturday_index": idx + 1,
                 "date": sat_date,
@@ -354,9 +452,16 @@ def build_schedules(
                 "hpsa_score": tract.get("hpsa_score", 0),
                 "centroid_lat": tract.get("centroid_lat"),
                 "centroid_lon": tract.get("centroid_lon"),
+                "zip_code": tract.get("zip_code"),
+                "tract_number": tract.get("tract_number"),
+                "svi_total_pop": tract.get("svi_total_pop"),
+                "timing_note": timing_note.get(tract["geo_id"]),
                 "operational_profile": stop_operational_profile(tract),
                 "scale": "census_tract (distances: straight-line upper bound to nearest federally recognized site)",
             })
+        stops.sort(key=lambda s: s["date"])
+        for i, s in enumerate(stops, start=1):
+            s["saturday_index"] = i
         return stops, skipped[:6]
 
     plan_a, runners_up_a = _pick_four("need_score")
@@ -381,6 +486,7 @@ def build_schedules(
         }
 
     stats_a, stats_b = _stats(plan_a), _stats(plan_b)
+    county_profile = _need_profile(scored_tracts)
     shared = sorted({s["geo_id"] for s in plan_a} & {s["geo_id"] for s in plan_b})
     reach_diff = stats_b["total_est_uninsured_reached"] - stats_a["total_est_uninsured_reached"]
 
@@ -389,6 +495,7 @@ def build_schedules(
         "min_spacing_km": min_spacing_km,
         "tract_count": len(scored_tracts),
         "applied_field_inputs": notes,
+        "seasonal": seasonal,
         "ties_detected": ties,
         "comparison": {
             "shared_stop_ids": shared,
@@ -414,6 +521,7 @@ def build_schedules(
                 "even if fewer people live there."
             ),
             **stats_a,
+            "need_profile": _need_profile(plan_a, county_profile),
             "stops": plan_a,
             "runners_up": runners_up_a,
         },
@@ -425,6 +533,7 @@ def build_schedules(
                 "so each Saturday can serve more people. Best if you want the most screenings from four visits."
             ),
             **stats_b,
+            "need_profile": _need_profile(plan_b, county_profile),
             "stops": plan_b,
             "runners_up": runners_up_b,
         },
@@ -475,6 +584,122 @@ def trend_summary(county_fips: str | None = None) -> dict[str, Any]:
     }
 
 
+VIRUS_COLUMNS = {
+    "covid": ("COVID", "percent_visits_covid"),
+    "influenza": ("Flu", "percent_visits_influenza"),
+    "rsv": ("RSV", "percent_visits_rsv"),
+}
+SEASON_HIGH = 1.3   # month runs 30%+ above the virus's yearly average
+SEASON_LOW = 0.8
+
+
+def _parse_week(v: Any) -> date | None:
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def seasonal_outlook(month: str, county_fips: str | None = None) -> dict[str, Any]:
+    """What past years of regional ER data say about this calendar month.
+
+    Compares each virus's average share of ER visits in the target calendar month
+    with its average across the year, over every year in disease_weekly. Regional
+    (multi-county HSA) data: shapes timing and messaging, never which tracts are picked.
+    """
+    dates = saturdays_in_month(month)
+    target = date.fromisoformat(dates[0])
+    rows = [(d, r) for r in fetch_disease_weekly(county_fips) if (d := _parse_week(r.get("week_end")))]
+    years = sorted({d.year for d, _ in rows})
+    base = {
+        "month": month,
+        "month_name": target.strftime("%B"),
+        "scale": "multi_county_hsa_regional (timing & messaging only, never tract ranking)",
+        "years_of_history": len(years),
+    }
+    if len(rows) < 52:
+        return {**base, "status": "insufficient_history", "respiratory_season": False, "viruses": {},
+                "summary": "Not enough past years of regional ER data to describe this month's usual pattern."}
+
+    viruses: dict[str, Any] = {}
+    for key, (label, col) in VIRUS_COLUMNS.items():
+        vals = [(d, r[col]) for d, r in rows if r.get(col) is not None]
+        if len(vals) < 52:
+            viruses[key] = {"label": label, "status": "insufficient_data"}
+            continue
+        year_avg = statistics.mean(v for _, v in vals)
+        by_month: dict[int, list[float]] = {}
+        for d, v in vals:
+            by_month.setdefault(d.month, []).append(v)
+        month_avgs = {m: statistics.mean(v) for m, v in by_month.items()}
+        this = month_avgs.get(target.month)
+        if this is None or year_avg <= 0:
+            viruses[key] = {"label": label, "status": "insufficient_data"}
+            continue
+        index = round(this / year_avg, 2)
+        peak = max(month_avgs, key=month_avgs.get)
+        viruses[key] = {
+            "label": label,
+            "month_avg_pct": round(this, 2),
+            "year_avg_pct": round(year_avg, 2),
+            "seasonal_index": index,
+            "level": "high" if index >= SEASON_HIGH else "low" if index <= SEASON_LOW else "typical",
+            "peak_month": date(2000, peak, 1).strftime("%B"),
+        }
+
+    high = [v["label"] for v in viruses.values() if v.get("level") == "high"]
+
+    # Historical respiratory load for each Saturday of the month (same week of the year, all years).
+    norms = {k: v["year_avg_pct"] for k, v in viruses.items() if v.get("year_avg_pct")}
+    sat_index: dict[str, float] = {}
+    for ds in dates:
+        sd = date.fromisoformat(ds)
+        near = [
+            r for d, r in rows
+            if abs((d - date(d.year, sd.month, min(sd.day, 28))).days) <= 3
+        ]
+        scores = []
+        for r in near:
+            parts = [r[VIRUS_COLUMNS[k][1]] / n for k, n in norms.items() if r.get(VIRUS_COLUMNS[k][1]) is not None]
+            if parts:
+                scores.append(sum(parts) / len(parts))
+        if scores:
+            sat_index[ds] = round(statistics.mean(scores), 2)
+
+    focus: list[str] = []
+    if "Flu" in high:
+        focus.append("Lead outreach with flu: share where to get a flu shot and flu warning signs.")
+    if "RSV" in high:
+        focus.append("Mention RSV for older adults and families with babies; set up seniors-first seating.")
+    if "COVID" in high:
+        focus.append("Bring masks and COVID test information; offer an outdoor waiting area.")
+    if high:
+        focus.append("Prioritize asthma and COPD checks alongside blood pressure and blood sugar.")
+
+    if high:
+        summary = (
+            f"{target.strftime('%B')} is usually a busy month for {high[0] if len(high) == 1 else ', '.join(high[:-1]) + ' and ' + high[-1]} in this region "
+            f"(based on {len(years)} years of ER data). The van still goes to the same neighborhoods; "
+            "this changes the order of Saturdays, what the flyers lead with, and what the team preps."
+        )
+    else:
+        summary = (
+            f"{target.strftime('%B')} is usually a quieter month for respiratory illness in this region "
+            f"(based on {len(years)} years of ER data), so the focus stays on blood pressure and blood sugar."
+        )
+
+    return {
+        **base,
+        "status": "ok",
+        "viruses": viruses,
+        "respiratory_season": bool(high),
+        "high_viruses": high,
+        "saturday_respiratory_index": sat_index,
+        "screening_focus": focus,
+        "summary": summary,
+    }
+
+
 def apply_field_input(
     geo_id: str,
     note_text: str,
@@ -487,7 +712,7 @@ def apply_field_input(
     rule_type: 'logistics' | 'low_turnout' | 'exclude' | 'penalize'
     Nothing modifies the plan unless confirmed=True.
     """
-    tracts = {t["geo_id"]: t for t in fetch_tract_burden()}
+    tracts = {t["geo_id"]: t for t in score_tracts()["tracts"]}
     tract = tracts.get(geo_id.zfill(11), {})
     lim_eng = tract.get("pct_limited_english") or 0.0
     no_net = tract.get("pct_no_internet") or 0.0

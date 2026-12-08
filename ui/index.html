@@ -15,6 +15,13 @@
     .md ul { list-style:disc; padding-left:1.25rem; margin:.25rem 0; }
     .md li { margin:.15rem 0; }
     .md code { background:#f1f5f9; padding:0 .25rem; border-radius:.25rem; font-size:.8em; }
+    .md p { margin:.35rem 0; }
+    .md table { width:100%; border-collapse:collapse; margin:.5rem 0; font-size:.8rem; }
+    .md th, .md td { border-bottom:1px solid #e2e8f0; padding:.3rem .5rem; text-align:left; }
+    .md th { color:#475569; font-weight:600; }
+    .bubble-user { background:#0f172a; color:#fff; }
+    .bubble-bot { background:#fff; border:1px solid #e2e8f0; }
+    @media print { header, nav, #noticesSection, #comparison, #nextStep, #details, .leaflet-container, #planCards, #posterTools, section:has(#map) { display:none !important; } }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans">
@@ -95,17 +102,18 @@
         <h2 class="text-base font-bold text-slate-800">What would you like to do next?</h2>
         <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-4">
           <div class="rounded-lg border border-slate-200 p-4 flex flex-col">
-            <h3 class="text-sm font-semibold text-slate-800">Look closer or make a change</h3>
-            <p class="text-xs text-slate-600 mt-1 flex-1">See why other neighborhoods weren't picked, who each plan reaches, or tell the planner something it can't know, like low turnout or construction.</p>
-            <div class="mt-3 flex flex-wrap gap-2">
-              <button onclick="openTab('whynot')" class="text-xs font-semibold px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50">Why not other places?</button>
-              <button onclick="openTab('reach')" class="text-xs font-semibold px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50">Who each plan reaches</button>
-              <button onclick="openTab('discuss')" class="text-xs font-semibold px-3 py-1.5 rounded bg-slate-800 text-white hover:bg-slate-700">Discuss or adjust</button>
+            <h3 class="text-sm font-semibold text-slate-800">Look closer or talk it through</h3>
+            <p class="text-xs text-slate-600 mt-1 flex-1">Read how the decision was made, see how each plan reaches people in need, or chat about a stop and add what you know from the field.</p>
+            <div class="mt-3 grid grid-cols-2 gap-2">
+              <button onclick="openTab('summary')" class="next-btn text-xs font-semibold px-3 py-2 rounded border border-slate-300 hover:border-slate-500 hover:bg-slate-50 text-left">Decision summary</button>
+              <button onclick="openTab('reach')" class="next-btn text-xs font-semibold px-3 py-2 rounded border border-slate-300 hover:border-slate-500 hover:bg-slate-50 text-left">Reaching people in need</button>
+              <button onclick="openTab('checked')" class="next-btn text-xs font-semibold px-3 py-2 rounded border border-slate-300 hover:border-slate-500 hover:bg-slate-50 text-left">How we decide &amp; check</button>
+              <button onclick="openTab('discuss')" class="next-btn text-xs font-semibold px-3 py-2 rounded border border-slate-300 hover:border-slate-500 hover:bg-slate-50 text-left">Discuss or adjust</button>
             </div>
           </div>
           <div class="rounded-lg border border-slate-200 p-4 flex flex-col">
             <h3 class="text-sm font-semibold text-slate-800">Ready to go</h3>
-            <p id="approveHint" class="text-xs text-slate-600 mt-1 flex-1">Choose Plan A or Plan B above, then approve it to create the monthly report, English/Spanish flyers, and a brief for each van stop.</p>
+            <p id="approveHint" class="text-xs text-slate-600 mt-1 flex-1">Choose Plan A or Plan B above, then approve it to create the selection analysis, English/Spanish posters, and a brief for each van stop.</p>
             <button id="approveBtn" onclick="approvePlan()" disabled
               class="mt-3 w-full text-sm font-semibold py-2 rounded text-white bg-teal-600 hover:bg-teal-500 disabled:bg-slate-300 disabled:cursor-not-allowed">
               Choose a plan first
@@ -117,52 +125,65 @@
       <!-- Investigate tabs -->
       <section id="details" class="bg-white rounded-lg border border-slate-200 shadow-sm">
         <div class="flex flex-wrap gap-1 border-b border-slate-200 px-3 pt-3 text-xs font-semibold">
-          <button data-tab="whynot" onclick="openTab('whynot')" class="tab-btn px-3 py-2 rounded-t">Why not other places?</button>
-          <button data-tab="reach" onclick="openTab('reach')" class="tab-btn px-3 py-2 rounded-t">Who each plan reaches</button>
-          <button data-tab="checked" onclick="openTab('checked')" class="tab-btn px-3 py-2 rounded-t">How it was checked</button>
+          <button data-tab="summary" onclick="openTab('summary')" class="tab-btn px-3 py-2 rounded-t">Decision summary</button>
+          <button data-tab="reach" onclick="openTab('reach')" class="tab-btn px-3 py-2 rounded-t">Reaching people in need</button>
+          <button data-tab="checked" onclick="openTab('checked')" class="tab-btn px-3 py-2 rounded-t">How we decide &amp; check</button>
           <button data-tab="discuss" onclick="openTab('discuss')" class="tab-btn px-3 py-2 rounded-t">Discuss or adjust</button>
         </div>
         <div class="p-5 text-sm">
-          <div data-panel="whynot" class="tab-panel"></div>
+          <div data-panel="summary" class="tab-panel"></div>
           <div data-panel="reach" class="tab-panel hidden"></div>
           <div data-panel="checked" class="tab-panel hidden"></div>
           <div data-panel="discuss" class="tab-panel hidden">
-            <p class="text-slate-600 text-xs">Tell the planner something it can't see in the data. Nothing changes until you review what it understood and say yes.</p>
-            <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1" for="noteTract">Which neighborhood?</label>
-                <select id="noteTract" class="w-full border border-slate-300 rounded px-2 py-2 text-sm"></select>
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div class="lg:col-span-2 flex flex-col">
+                <p class="text-slate-600 text-xs">Ask about any stop or neighborhood, or tell me something the data can't know. I'll restate any change and only apply it when you say yes.</p>
+                <div id="chatLog" class="mt-3 h-80 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-3 text-sm"></div>
+                <div class="mt-2 flex flex-wrap gap-1.5" id="chatSuggestions"></div>
+                <form onsubmit="sendChat(event)" class="mt-2 flex gap-2">
+                  <input id="chatInput" type="text" autocomplete="off" placeholder="e.g. Why isn't Austin in Plan A?  ·  Nobody came to the last Pilsen event"
+                    class="flex-1 border border-slate-300 rounded px-3 py-2 text-sm" />
+                  <button id="chatSend" class="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 rounded">Send</button>
+                </form>
               </div>
               <div>
-                <label class="block text-xs font-semibold text-slate-700 mb-1" for="noteRule">What's going on?</label>
-                <select id="noteRule" onchange="toggleDate()" class="w-full border border-slate-300 rounded px-2 py-2 text-sm">
-                  <option value="low_turnout">Turnout was low there before</option>
-                  <option value="logistics">A date won't work (construction, street event…)</option>
-                  <option value="penalize">Lower its priority</option>
-                  <option value="exclude">Take it out of the plan</option>
-                </select>
-              </div>
-              <div id="dateWrap" class="hidden">
-                <label class="block text-xs font-semibold text-slate-700 mb-1" for="noteDate">Which Saturday?</label>
-                <select id="noteDate" class="w-full border border-slate-300 rounded px-2 py-2 text-sm"></select>
-              </div>
-              <div class="md:col-span-2">
-                <label class="block text-xs font-semibold text-slate-700 mb-1" for="noteText">In your words (optional)</label>
-                <input id="noteText" type="text" placeholder="e.g. Nobody came last time / Cicero Ave is torn up that weekend"
-                  class="w-full border border-slate-300 rounded px-3 py-2 text-sm" />
+                <div id="appliedNotes"></div>
+                <details class="mt-3 rounded-lg border border-slate-200 p-3">
+                  <summary class="text-xs font-semibold text-slate-700 cursor-pointer">Make a change without chat</summary>
+                  <div class="mt-3 space-y-3">
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1" for="noteTract">Which neighborhood?</label>
+                      <select id="noteTract" class="w-full border border-slate-300 rounded px-2 py-2 text-sm"></select>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1" for="noteRule">What's going on?</label>
+                      <select id="noteRule" onchange="toggleDate()" class="w-full border border-slate-300 rounded px-2 py-2 text-sm">
+                        <option value="low_turnout">Turnout was low there before</option>
+                        <option value="logistics">A date won't work (construction, street event…)</option>
+                        <option value="penalize">Lower its priority</option>
+                        <option value="exclude">Take it out of the plan</option>
+                      </select>
+                    </div>
+                    <div id="dateWrap" class="hidden">
+                      <label class="block text-xs font-semibold text-slate-700 mb-1" for="noteDate">Which Saturday?</label>
+                      <select id="noteDate" class="w-full border border-slate-300 rounded px-2 py-2 text-sm"></select>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1" for="noteText">In your words (optional)</label>
+                      <input id="noteText" type="text" placeholder="e.g. Nobody came last time" class="w-full border border-slate-300 rounded px-3 py-2 text-sm" />
+                    </div>
+                    <button onclick="proposeNote()" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3 py-2 rounded">Review this change</button>
+                    <div id="proposalBox" class="hidden bg-blue-50 border border-blue-200 rounded-lg p-3 space-y-2">
+                      <p id="proposalText" class="text-blue-900 text-xs"></p>
+                      <div class="flex flex-wrap gap-2">
+                        <button onclick="confirmNote()" class="bg-blue-600 hover:bg-blue-500 text-white text-xs px-3 py-1.5 rounded font-semibold">Yes, apply</button>
+                        <button onclick="cancelNote()" class="bg-white border border-slate-300 text-slate-700 text-xs px-3 py-1.5 rounded">No</button>
+                      </div>
+                    </div>
+                  </div>
+                </details>
               </div>
             </div>
-            <button onclick="proposeNote()" class="mt-4 bg-slate-800 hover:bg-slate-700 text-white text-sm font-semibold px-4 py-2 rounded">Review this change</button>
-
-            <div id="proposalBox" class="hidden mt-4 bg-blue-50 border border-blue-200 rounded-lg p-4 space-y-3">
-              <p id="proposalText" class="text-blue-900 text-sm"></p>
-              <div class="flex flex-wrap gap-2">
-                <button onclick="confirmNote()" class="bg-blue-600 hover:bg-blue-500 text-white text-sm px-4 py-1.5 rounded font-semibold">Yes, apply and rebuild plans</button>
-                <button onclick="cancelNote()" class="bg-white border border-slate-300 text-slate-700 text-sm px-4 py-1.5 rounded">No, keep plans as they are</button>
-              </div>
-            </div>
-
-            <div id="appliedNotes" class="mt-5"></div>
           </div>
         </div>
       </section>
@@ -175,11 +196,27 @@
             <p class="text-xs text-slate-500" id="delivSub"></p>
           </div>
           <div class="flex gap-1.5 text-xs">
-            <button data-deliv="monthly_plan_report" onclick="showDeliverable('monthly_plan_report')" class="deliv-tab px-3 py-1.5 rounded">Monthly report</button>
-            <button data-deliv="neighborhood_outreach_kit" onclick="showDeliverable('neighborhood_outreach_kit')" class="deliv-tab px-3 py-1.5 rounded">Flyers (EN/ES)</button>
-            <button data-deliv="van_site_brief" onclick="showDeliverable('van_site_brief')" class="deliv-tab px-3 py-1.5 rounded">Van site briefs</button>
+            <button data-deliv="selection_analysis" onclick="showDeliverable('selection_analysis')" class="deliv-tab px-3 py-1.5 rounded">1 · Selection analysis</button>
+            <button data-deliv="posters" onclick="showDeliverable('posters')" class="deliv-tab px-3 py-1.5 rounded">2 · Posters (EN/ES)</button>
+            <button data-deliv="site_briefs" onclick="showDeliverable('site_briefs')" class="deliv-tab px-3 py-1.5 rounded">3 · Van site briefs</button>
             <button onclick="copyDeliverable()" class="px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50">Copy</button>
+            <button onclick="window.print()" class="px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50">Print</button>
           </div>
+        </div>
+        <div id="posterTools" class="hidden rounded-lg border border-teal-200 bg-teal-50 p-4 space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 class="text-sm font-bold text-teal-900">Printable posters</h3>
+              <p class="text-xs text-teal-800" id="posterCount"></p>
+            </div>
+            <button onclick="exportPosters()" class="px-4 py-2 rounded-md bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800">Export posters (PDF)</button>
+          </div>
+          <div id="posterRows" class="grid gap-2"></div>
+          <label class="flex items-center gap-2 text-xs text-teal-900">
+            <input type="checkbox" id="posterSpanishBackup" onchange="updatePosterCount()">
+            Also print Spanish copies for stops where Spanish is a recommended backup
+          </label>
+          <p class="text-[11px] text-teal-700">Leave time or spot blank to print a write-in line. In the print dialog, choose <b>Save as PDF</b>.</p>
         </div>
         <div id="deliverableContent" class="md text-sm text-slate-700 leading-relaxed"></div>
       </section>
@@ -189,7 +226,8 @@
   <script>
     let currentData = null;
     let currentDeliverables = null;
-    let activeDeliverable = 'monthly_plan_report';
+    let posterPages = [];
+    let activeDeliverable = 'selection_analysis';
     let activeMapPlan = 'a';
     let chosenPlan = null;
     const COLORS = { a: '#0f766e', b: '#2563eb' };
@@ -248,10 +286,11 @@
       renderPlanCards();
       map.invalidateSize();  // the map was created while hidden, so Leaflet needs its real size
       showMapPlan(activeMapPlan);
-      renderWhyNot();
+      renderSummary();
       renderReach();
       renderChecked();
       renderDiscussOptions();
+      renderChatIntro();
       updateApprove();
     }
 
@@ -265,8 +304,8 @@
       };
       document.getElementById('notices').innerHTML = notices.map(n => {
         const s = style[n.level] || style.info;
-        const link = n.kind === 'equity' ? `<button onclick="openTab('reach')" class="mt-2 text-xs font-semibold underline">See who each plan reaches</button>`
-                   : n.kind === 'close_call' ? `<button onclick="openTab('whynot')" class="mt-2 text-xs font-semibold underline">See the close calls</button>` : '';
+        const link = n.kind === 'close_call' ? `<button onclick="openTab('summary')" class="mt-2 text-xs font-semibold underline">See the close calls</button>`
+                   : n.kind === 'seasonal' ? `<button onclick="openTab('checked')" class="mt-2 text-xs font-semibold underline">How seasonal timing works</button>` : '';
         return `<div class="rounded-lg border p-3 ${s.box}">
           <span class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded ${s.tag}">${s.label}</span>
           <h3 class="mt-1.5 text-sm font-semibold text-slate-900">${esc(n.title)}</h3>
@@ -277,10 +316,7 @@
       }).join('');
     }
 
-    function stopName(s) {
-      return esc(s.neighborhood) + (s.nearest_site_name && s.neighborhood && s.neighborhood.startsWith('Tract')
-        ? ` <span class="font-normal text-slate-500">· near ${esc(s.nearest_site_name)}</span>` : '');
-    }
+    function stopName(s) { return esc(s.neighborhood); }
 
     function renderPlanCards() {
       const total = currentData.plan.tract_count;
@@ -393,86 +429,171 @@
         const on = b.dataset.tab === name;
         b.className = 'tab-btn px-3 py-2 rounded-t ' + (on ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-100');
       });
-      if (name === 'discuss') setStep(2);
+      document.querySelectorAll('.next-btn').forEach(b => {
+        const on = (b.getAttribute('onclick') || '').includes(`'${name}'`);
+        b.classList.toggle('border-slate-800', on); b.classList.toggle('bg-slate-100', on);
+      });
+      if (name === 'discuss') { setStep(2); setTimeout(() => document.getElementById('chatInput').focus(), 300); }
       if (scroll) document.getElementById('details').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
-    function renderWhyNot() {
-      const ties = currentData.plan.ties_detected || [];
-      const close = ties.length ? `
-        <div class="mb-5 rounded-lg border border-sky-200 bg-sky-50 p-3">
-          <h3 class="text-sm font-semibold text-slate-900">Close calls</h3>
-          <p class="text-xs text-slate-700 mt-0.5">These scored almost the same as the last stop picked. The data can't tell them apart, so it's your call.</p>
-          <ul class="mt-2 text-xs space-y-1">${ties.map(t => `<li><b>${esc(t.name_b)}</b> vs. <b>${esc(t.name_a)}</b>: ${esc(t.reason)}</li>`).join('')}</ul>
-        </div>` : '';
-      const col = (w) => {
+    const card = (title, body, extra = '') => `<div class="rounded-lg border border-slate-200 p-4 ${extra}"><h3 class="text-sm font-semibold text-slate-900 mb-2">${title}</h3>${body}</div>`;
+    const pctWords = (rank, total) => rank && total ? `top ${Math.max(1, Math.ceil(100 * rank / total))}%` : '';
+
+    function renderSummary() {
+      const plan = currentData.plan, total = plan.tract_count, seasonal = plan.seasonal || {};
+      const ties = plan.ties_detected || [];
+      const notes = (plan.applied_field_inputs || []).filter(n => !String(n.note_text || '').startsWith('Auto-revision'));
+      const planBlock = (w) => {
         const p = planObj(w);
-        const rows = (p.runners_up || []).map(r => `
-          <li class="py-2 border-t border-slate-100">
-            <div class="flex justify-between gap-2"><b class="text-slate-800">${esc(r.neighborhood)}</b><span class="text-xs text-slate-500">need ${r.need_score}</span></div>
-            <p class="text-xs text-slate-600">${esc(r.why_not_selected)}</p>
-          </li>`).join('') || '<li class="text-xs text-slate-500">No runners-up recorded.</li>';
-        return `<div><h3 class="text-sm font-semibold" style="color:${COLORS[w]}">Next in line for Plan ${w.toUpperCase()}</h3><ul class="mt-1">${rows}</ul></div>`;
+        return `<div>
+          <h4 class="text-sm font-semibold" style="color:${COLORS[w]}">Plan ${w.toUpperCase()} · ${esc(p.short_name)}</h4>
+          <table class="w-full text-xs mt-2"><thead><tr class="text-slate-500 text-left"><th class="py-1">Saturday</th><th>Neighborhood</th><th>Need</th><th>Main reason</th></tr></thead><tbody>
+          ${p.stops.map(s => `<tr class="border-t border-slate-100 align-top"><td class="py-1.5 pr-2 whitespace-nowrap">${niceDate(s.date)}</td><td class="pr-2 font-medium">${esc(s.neighborhood)}</td><td class="pr-2 whitespace-nowrap">#${fmt(s.county_rank)} <span class="text-slate-400">(${pctWords(s.county_rank, total)})</span></td><td>${esc((s.why_selected || [])[0] || '')}</td></tr>`).join('')}
+          </tbody></table>
+          <p class="text-xs text-slate-500 mt-2"><b>Next in line:</b> ${(p.runners_up || []).slice(0, 4).map(r => `${esc(r.neighborhood)} <span class="text-slate-400">(${esc(r.reason_code === 'spacing' ? 'too close to another stop' : r.reason_code === 'fairness_revision' ? 'swapped out by the fairness check' : 'just below the cut')})</span>`).join(', ') || 'none'}</p>
+        </div>`;
       };
-      document.querySelector('[data-panel="whynot"]').innerHTML = close +
-        `<p class="text-xs text-slate-600 mb-3">Each neighborhood gets a need score from three things: unmet care needs (40%), distance to a clinic that takes uninsured patients (35%), and transportation barriers (25%). Stops also have to be at least ${currentData.plan.min_spacing_km} km apart so the van doesn't serve the same area twice.</p>
-         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">${col('a')}${col('b')}</div>`;
+      document.querySelector('[data-panel="summary"]').innerHTML = `
+        <div class="space-y-4">
+          ${card('The decision in one paragraph', `<p class="text-sm text-slate-700">Every one of the county's <b>${fmt(total)}</b> neighborhoods was scored on unmet care needs, distance to a clinic that takes uninsured patients, and transportation barriers. ${esc(plan.comparison?.summary || '')} ${esc(seasonal.summary || '')}</p>`)}
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${card('Both plans, stop by stop', planBlock('a') + '<div class="h-4"></div>' + planBlock('b'), 'lg:col-span-2')}</div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            ${card('Close calls', ties.length ? `<ul class="text-xs space-y-1.5">${ties.map(t => `<li><b>${esc(t.name_b)}</b> almost replaced <b>${esc(t.name_a)}</b>. The difference (${t.score_diff}) is inside the data's margin of error, so your local knowledge should decide.</li>`).join('')}</ul>` : '<p class="text-xs text-slate-600">No neighborhood came close enough to the cutoff to call it a tie.</p>')}
+            ${card('Changes you made', notes.length ? `<ul class="text-xs space-y-1.5">${notes.map(n => `<li><b>${esc(n.neighborhood || n.geo_id)}</b>: "${esc(n.note_text)}" → ${esc(RULE_WORDS[n.rule_type] || n.rule_type)}</li>`).join('')}</ul>` : '<p class="text-xs text-slate-600">None yet. Use <b>Discuss or adjust</b> to add field knowledge.</p>')}
+            ${card('Data behind it', `<ul class="text-xs space-y-1 text-slate-700"><li>• CDC PLACES health estimates (by neighborhood)</li><li>• CDC Social Vulnerability Index: cars, age, language, internet</li><li>• HRSA &amp; CMS clinic locations</li><li>• CDC emergency-room trends (regional, timing only)</li></ul>`)}
+          </div>
+        </div>`;
     }
 
     function renderReach() {
-      const audit = currentData.audit || {};
-      const a = audit.plan_a_audit?.group_comparison || {}, b = audit.plan_b_audit?.group_comparison || {};
-      const groups = Object.keys(a);
-      if (!groups.length) { document.querySelector('[data-panel="reach"]').innerHTML = '<p class="text-xs text-slate-500">No demographic check available.</p>'; return; }
-      const bar = (pct, color) => `<div class="h-2 rounded bg-slate-100"><div class="h-2 rounded" style="width:${Math.min(100, pct)}%;background:${color}"></div></div>`;
-      const flag = (v) => v?.below_0_80_threshold ? '<span class="ml-1 text-[10px] font-bold px-1 rounded bg-amber-200 text-amber-900">under-reached</span>' : '';
-      const rows = groups.map(g => {
-        const name = g.replace('_pop', ''); const label = name.charAt(0).toUpperCase() + name.slice(1);
-        return `<div class="grid grid-cols-12 gap-3 items-center py-2 border-t border-slate-100 text-xs">
-          <div class="col-span-2 font-semibold text-slate-800">${label}</div>
-          <div class="col-span-3"><div class="flex justify-between"><span class="text-slate-500">County</span><span>${a[g].county_share_pct}%</span></div>${bar(a[g].county_share_pct, '#94a3b8')}</div>
-          <div class="col-span-3"><div class="flex justify-between"><span class="text-slate-500">Plan A${flag(a[g])}</span><span>${a[g].plan_share_pct}%</span></div>${bar(a[g].plan_share_pct, COLORS.a)}</div>
-          <div class="col-span-4"><div class="flex justify-between"><span class="text-slate-500">Plan B${flag(b[g])}</span><span>${b[g]?.plan_share_pct ?? '—'}%</span></div>${bar(b[g]?.plan_share_pct ?? 0, COLORS.b)}</div>
-        </div>`;
+      const prof = (w) => planObj(w).need_profile || {};
+      const a = prof('a'), b = prof('b');
+      const keys = Object.keys(a).filter(k => !k.startsWith('_') && a[k].avg != null);
+      const people = (w) => {
+        const p = prof(w)._people || {};
+        return `<div class="rounded-lg border-2 p-4" style="border-color:${COLORS[w]}33">
+          <h4 class="text-sm font-semibold" style="color:${COLORS[w]}">Plan ${w.toUpperCase()} · ${esc(planObj(w).short_name)}</h4>
+          <div class="grid grid-cols-3 gap-2 mt-2 text-center">
+            <div><div class="text-lg font-bold">${fmt(p.residents)}</div><div class="text-[11px] text-slate-500">people live in these 4 neighborhoods</div></div>
+            <div><div class="text-lg font-bold">${fmt(p.uninsured_adults)}</div><div class="text-[11px] text-slate-500">uninsured adults</div></div>
+            <div><div class="text-lg font-bold">${fmt(p.seniors_65_plus)}</div><div class="text-[11px] text-slate-500">residents 65+</div></div>
+          </div></div>`;
+      };
+      const times = (v) => v.ratio_to_county == null ? '' : v.more_need_than_county
+        ? `<span class="text-teal-700 font-semibold">${v.ratio_to_county >= 1 ? v.ratio_to_county + '× county' : 'better than county'}</span>` : '<span class="text-slate-400">about county level</span>';
+      const bar = (val, max, color) => `<div class="h-2 rounded bg-slate-100"><div class="h-2 rounded" style="width:${Math.min(100, 100 * (val || 0) / (max || 1))}%;background:${color}"></div></div>`;
+      const rows = keys.map(k => {
+        const max = Math.max(a[k].avg || 0, b[k]?.avg || 0, a[k].county_avg || 0) * 1.1;
+        return `<div class="grid grid-cols-12 gap-3 items-center py-2.5 border-t border-slate-100 text-xs">
+          <div class="col-span-4 font-medium text-slate-800">${esc(a[k].label)}</div>
+          <div class="col-span-8 space-y-1">
+            <div class="grid grid-cols-12 gap-2 items-center"><span class="col-span-2 text-slate-500">County</span><div class="col-span-7">${bar(a[k].county_avg, max, '#94a3b8')}</div><span class="col-span-3 text-right">${a[k].county_avg}${a[k].unit}</span></div>
+            <div class="grid grid-cols-12 gap-2 items-center"><span class="col-span-2" style="color:${COLORS.a}">Plan A</span><div class="col-span-7">${bar(a[k].avg, max, COLORS.a)}</div><span class="col-span-3 text-right">${a[k].avg}${a[k].unit} ${times(a[k])}</span></div>
+            <div class="grid grid-cols-12 gap-2 items-center"><span class="col-span-2" style="color:${COLORS.b}">Plan B</span><div class="col-span-7">${bar(b[k]?.avg, max, COLORS.b)}</div><span class="col-span-3 text-right">${b[k]?.avg ?? '—'}${a[k].unit} ${b[k] ? times(b[k]) : ''}</span></div>
+          </div></div>`;
       }).join('');
       document.querySelector('[data-panel="reach"]').innerHTML = `
-        <p class="text-xs text-slate-600">An independent check compares who lives in each plan's four neighborhoods with the county as a whole, using Census data the planner never sees. A group is marked <b>under-reached</b> when its share in the plan is less than 80% of its share in the county (the federal four-fifths rule).</p>
-        <p class="text-xs text-slate-600 mt-1">Four stops will never match the whole county. Use this to spot a group you serve that's being left out, not to aim for a perfect match.</p>
-        <div class="mt-3">${rows}</div>
-        <p class="text-[11px] text-slate-500 mt-2">Source: American Community Survey 5-year estimates, census tract level.</p>`;
+        <p class="text-xs text-slate-600">How each plan concentrates the van where needs are greatest. Each bar is the average across the plan's four neighborhoods, next to the county average.</p>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">${people('a')}${people('b')}</div>
+        <div class="mt-4">${rows}</div>
+        <p class="text-[11px] text-slate-500 mt-2">"Checkup" is the share who did get one, so lower means more need. Sources: CDC PLACES and SVI (modeled, by neighborhood); straight-line distance to federally recognized clinics.</p>`;
     }
 
     function renderChecked() {
+      const plan = currentData.plan, seasonal = plan.seasonal || {};
       const revs = currentData.revision_history || [];
-      const words = { rejected_by_audit: 'Equity check asked for a change', accepted: 'Passed all checks', accepted_with_escalation_flag: 'Kept, with a note for you to review' };
-      const timeline = revs.map(r => `<li><b>Try ${r.attempt}:</b> ${esc(words[r.status] || r.status)}</li>`).join('');
-      const air = currentData.trend?.air_quality_12km_grid;
-      const viruses = currentData.trend?.viruses || {};
-      const vlines = Object.entries(viruses).map(([k, v]) => v.status === 'insufficient_data'
-        ? `<li>${k === 'influenza' ? 'Flu' : k.toUpperCase()}: not enough recent data</li>`
-        : `<li>${k === 'influenza' ? 'Flu' : k.toUpperCase()}: ${v.latest_pct}% of ER visits last week (recent norm ~${v.trailing_8wk_mean}%)${v.above_baseline_and_rising ? ' · <b>rising</b>' : ''}</li>`).join('');
+      const audit = currentData.audit || {};
+      const viruses = seasonal.viruses || {};
+      const pillar = (pct, color, title, items) => `<div class="rounded-lg border border-slate-200 p-3" style="border-top:4px solid ${color}">
+          <div class="flex items-baseline justify-between"><h4 class="text-sm font-semibold text-slate-900">${title}</h4><span class="text-lg font-bold" style="color:${color}">${pct}%</span></div>
+          <ul class="mt-1 text-xs text-slate-600 space-y-0.5">${items.map(i => `<li>• ${i}</li>`).join('')}</ul></div>`;
+      const vrows = Object.values(viruses).filter(v => v.seasonal_index != null).map(v =>
+        `<li>${esc(v.label)}: usually <b>${v.seasonal_index}×</b> its yearly average in ${esc(seasonal.month_name)} (peaks in ${esc(v.peak_month)})</li>`).join('');
       document.querySelector('[data-panel="checked"]').innerHTML = `
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-5 text-xs text-slate-700">
+        <div class="space-y-5">
           <div>
-            <h3 class="text-sm font-semibold text-slate-900 mb-1">Equity check</h3>
-            <p>After the planner picks stops, a separate reviewer checks who the plan reaches. If a group is under-reached, it asks the planner to swap Plan A's lowest-ranked stop and try again (up to ${revs.length || 3} times).</p>
-            <ol class="mt-2 space-y-0.5">${timeline || '<li>No checks recorded.</li>'}</ol>
+            <h3 class="text-sm font-semibold text-slate-900">1. What decides the ranking</h3>
+            <p class="text-xs text-slate-600 mt-0.5">Each neighborhood gets a need score from 0 to 1. Every measure is ranked across the county first, so one extreme number can't dominate.</p>
+            <div class="flex h-3 rounded overflow-hidden mt-2"><div style="width:40%;background:#0f766e"></div><div style="width:35%;background:#2563eb"></div><div style="width:25%;background:#7c3aed"></div></div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
+              ${pillar(40, '#0f766e', 'Unmet care need', ['Adults 18-64 without insurance', 'Missed routine checkups', 'High blood pressure, diabetes', 'Asthma, COPD'])}
+              ${pillar(35, '#2563eb', 'Distance to care', ['Distance to the nearest clinic that serves uninsured patients', 'Extra distance compared with the nearest clinic of any kind'])}
+              ${pillar(25, '#7c3aed', 'Transportation barriers', ['Households without a car', 'Adults lacking transportation', 'Adults with mobility difficulty'])}
+            </div>
+            <p class="text-xs text-slate-600 mt-2"><b>Plan A</b> takes the highest need scores. <b>Plan B</b> multiplies need by how many uninsured adults live there, so it favors high-need places with more people.</p>
           </div>
           <div>
-            <h3 class="text-sm font-semibold text-slate-900 mb-1">Regional illness (context only)</h3>
-            <p>Emergency-room data covers several counties, so it's used for timing and flyer messaging, never to pick neighborhoods.</p>
-            <ul class="mt-2 space-y-0.5">${vlines || '<li>No data.</li>'}</ul>
-            ${air?.p90_to_p10_ratio ? `<p class="mt-2">Air pollution: the dirtiest tracts are only ${air.p90_to_p10_ratio}× the cleanest. The air model is too coarse (12 km) to separate neighborhoods, so it isn't used for ranking.</p>` : ''}
+            <h3 class="text-sm font-semibold text-slate-900">2. Other factors</h3>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-2 text-xs text-slate-700">
+              ${card('Spacing', `Stops must be at least <b>${plan.min_spacing_km} km</b> apart (the county's typical distance to a safety-net clinic) so the van doesn't serve the same area twice.`)}
+              ${card('Seasonal timing', `${esc(seasonal.summary || 'Not enough history to describe this month.')}${vrows ? `<ul class="mt-2 space-y-0.5">${vrows}</ul>` : ''}<p class="mt-2 text-slate-500">Regional data, so it shapes <i>when</i> and <i>what</i>, never <i>where</i>.</p>`)}
+              ${card('Your field knowledge', 'Low turnout, blocked dates, or removing a place. Nothing changes until you confirm. If low turnout may really be a language or internet barrier, the planner suggests keeping the place and changing how you reach people.')}
+            </div>
+            <p class="text-xs text-slate-500 mt-2"><b>Not used for ranking:</b> air pollution (model too coarse to tell neighborhoods apart) and regional ER trends (cover several counties).</p>
           </div>
           <div>
-            <h3 class="text-sm font-semibold text-slate-900 mb-1">What the data can't tell you</h3>
-            <ul class="list-disc pl-4 space-y-0.5">
-              <li>Health rates are CDC model estimates for the area, not patient counts.</li>
-              <li>Distances are straight lines to federally recognized clinics. Free and county clinics aren't included.</li>
-              <li>Neighborhood names aren't in the federal data, so stops are labeled by census tract and the nearest clinic.</li>
-            </ul>
+            <h3 class="text-sm font-semibold text-slate-900">3. How we audit the decision</h3>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-2 text-xs text-slate-700">
+              ${card('Independent fairness check', `A separate reviewer, using Census data the planner never sees, compares who lives in the chosen neighborhoods with the whole county, using the federal four-fifths rule. ${audit.any_disparity_flagged ? `This month it noted the mix differs from the county, which is expected when four stops target the highest-need places. It asked for ${Math.max(0, revs.length - 1)} revision(s), then kept the plan with a note.` : 'This month it found no issue.'}`)}
+              ${card('Scale check', 'Every number is tagged with where it comes from: one neighborhood, several counties, or a 12 km air grid. Only neighborhood-level data can rank neighborhoods.')}
+              ${card('Margin of error', `Health numbers are model estimates. When a runner-up scores within ${0.02} of a chosen stop, it's flagged as a close call for you to decide.`)}
+            </div>
           </div>
         </div>`;
+    }
+
+    // ---------- Chat ----------
+    let chatStarted = false;
+    function addBubble(role, text) {
+      const log = document.getElementById('chatLog');
+      const div = document.createElement('div');
+      div.className = role === 'user' ? 'flex justify-end' : 'flex';
+      div.innerHTML = `<div class="max-w-[85%] rounded-lg px-3 py-2 ${role === 'user' ? 'bubble-user' : 'bubble-bot md'}">${role === 'user' ? esc(text) : mdToHtml(text)}</div>`;
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+      return div;
+    }
+    function renderChatIntro() {
+      const a = planObj('a').stops, b = planObj('b').stops;
+      const runner = (planObj('a').runners_up || [])[0];
+      const ideas = [
+        `Why is ${a[0]?.neighborhood} first?`,
+        runner ? `Why not ${runner.neighborhood}?` : null,
+        'What changes between Plan A and Plan B?',
+        `Nobody came to ${b[b.length - 1]?.neighborhood} last time`,
+      ].filter(Boolean);
+      document.getElementById('chatSuggestions').innerHTML = ideas.map(t =>
+        `<button onclick="useSuggestion(this)" class="text-xs px-2.5 py-1 rounded-full border border-slate-300 bg-white hover:bg-slate-100">${esc(t)}</button>`).join('');
+      if (!chatStarted) {
+        chatStarted = true;
+        addBubble('bot', currentData.chat_enabled
+          ? "Hi! Ask me why a neighborhood was or wasn't picked, or tell me what you know from the field. I'll check with you before changing anything."
+          : "Chat needs Gemini, which isn't connected here (add `GOOGLE_GENAI_USE_VERTEXAI=TRUE` to `agent/.env`). You can still make changes with **Make a change without chat**.");
+      }
+    }
+    function useSuggestion(btn) { document.getElementById('chatInput').value = btn.textContent; document.getElementById('chatInput').focus(); }
+    async function sendChat(ev) {
+      ev.preventDefault();
+      const input = document.getElementById('chatInput'), send = document.getElementById('chatSend');
+      const msg = input.value.trim();
+      if (!msg) return;
+      addBubble('user', msg);
+      input.value = ''; send.disabled = true;
+      const thinking = addBubble('bot', '…');
+      try {
+        const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: msg }) });
+        const data = await res.json();
+        thinking.remove();
+        addBubble('bot', data.reply || '(no reply)');
+        if (data.plan_updated && data.data) {
+          currentData = data.data; chosenPlan = null;
+          renderDashboard(); openTab('discuss', false);
+          addBubble('bot', '✅ Both plans were rebuilt with your change. Scroll up to see them.');
+        }
+      } catch (e) {
+        thinking.remove(); addBubble('bot', 'Something went wrong reaching the server.');
+      } finally { send.disabled = false; input.focus(); }
     }
 
     function renderDiscussOptions() {
@@ -537,11 +658,13 @@
         const res = await fetch('/api/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan_choice: 'plan_' + chosenPlan }) });
         const data = await res.json();
         currentDeliverables = data.deliverables;
+        posterPages = data.poster_pages || [];
+        renderPosterTools();
         setStep(3);
         document.getElementById('delivTitle').textContent = `Plan ${chosenPlan.toUpperCase()} approved: your materials`;
-        document.getElementById('delivSub').textContent = data.llm_generated ? 'Written with Gemini from the approved plan.' : 'Generated from templates (Gemini not connected).';
+        document.getElementById('delivSub').textContent = 'Every number comes from the approved plan. Fill in times and exact spots before printing.';
         document.getElementById('deliverablesSection').classList.remove('hidden');
-        showDeliverable('monthly_plan_report');
+        showDeliverable('selection_analysis');
         document.getElementById('deliverablesSection').scrollIntoView({ behavior: 'smooth' });
       } finally {
         updateApprove();
@@ -551,8 +674,17 @@
     function mdToHtml(md) {
       const lines = esc(md).split('\n'); let html = ''; let inList = false;
       const inline = (t) => t.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/`(.+?)`/g, '<code>$1</code>');
+      let inTable = false;
       for (const raw of lines) {
         const line = raw.trimEnd();
+        if (/^\|.*\|$/.test(line)) {
+          if (/^\|[\s|:-]+\|$/.test(line)) continue;
+          const cells = line.slice(1, -1).split('|').map(c => inline(c.trim()));
+          if (!inTable) { html += '<table><thead><tr>' + cells.map(c => `<th>${c}</th>`).join('') + '</tr></thead><tbody>'; inTable = true; }
+          else html += '<tr>' + cells.map(c => `<td>${c}</td>`).join('') + '</tr>';
+          continue;
+        }
+        if (inTable) { html += '</tbody></table>'; inTable = false; }
         const li = line.match(/^\s*[-*] (.*)/);
         if (li) { if (!inList) { html += '<ul>'; inList = true; } html += `<li>${inline(li[1])}</li>`; continue; }
         if (inList) { html += '</ul>'; inList = false; }
@@ -561,6 +693,7 @@
         else if (line.trim()) html += `<p>${inline(line)}</p>`;
       }
       if (inList) html += '</ul>';
+      if (inTable) html += '</tbody></table>';
       return html;
     }
 
@@ -569,13 +702,111 @@
       activeDeliverable = key;
       document.querySelectorAll('.deliv-tab').forEach(b => b.className = 'deliv-tab px-3 py-1.5 rounded ' + (b.dataset.deliv === key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'));
       document.getElementById('deliverableContent').innerHTML = mdToHtml(currentDeliverables[key] || '');
+      document.getElementById('posterTools').classList.toggle('hidden', key !== 'posters' || !posterPages.length);
+    }
+
+    function renderPosterTools() {
+      document.getElementById('posterRows').innerHTML = posterPages.map((p, i) => {
+        const langs = p.languages.map(l => l === 'es' ? 'Spanish' : 'English').join(' + ');
+        const backup = p.spanish_backup_recommended ? ' <span class="text-teal-600">(Spanish backup optional)</span>' : '';
+        return `<div class="grid sm:grid-cols-[minmax(0,1.3fr)_7rem_minmax(0,1fr)] gap-2 items-center bg-white rounded-md border border-teal-100 px-3 py-2">
+          <div class="text-xs"><b class="text-slate-800">${esc(p.en.weekday)}, ${esc(p.en.month_day)}</b> · ${esc(p.place)}<br><span class="text-slate-500">${langs}${backup}</span></div>
+          <input id="pTime${i}" placeholder="Time, e.g. 10am–2pm" class="text-xs border border-slate-300 rounded px-2 py-1.5">
+          <input id="pSpot${i}" placeholder="Exact spot, e.g. church parking lot" class="text-xs border border-slate-300 rounded px-2 py-1.5">
+        </div>`;
+      }).join('');
+      updatePosterCount();
+    }
+
+    function posterLangs(p) {
+      const backup = document.getElementById('posterSpanishBackup').checked;
+      return (backup && p.spanish_backup_recommended && !p.languages.includes('es')) ? [...p.languages, 'es'] : p.languages;
+    }
+
+    function updatePosterCount() {
+      const n = posterPages.reduce((t, p) => t + posterLangs(p).length, 0);
+      document.getElementById('posterCount').textContent = `${n} poster page${n === 1 ? '' : 's'}: one per stop, in each recommended language.`;
+    }
+
+    const POSTER_TEXT = {
+      en: { kicker: 'Mobile Health Van', title: 'FREE<br>HEALTH CHECK', tests: 'Blood pressure · Blood sugar · Health questions',
+            where: 'Where', when: 'Time', checks: ['No insurance needed', 'No appointment needed', 'Everyone is welcome'],
+            foot: 'Free and private. Walk up any time during open hours.' },
+      es: { kicker: 'Clínica móvil de salud', title: 'CHEQUEO DE<br>SALUD GRATIS', tests: 'Presión arterial · Azúcar en la sangre · Preguntas de salud',
+            where: 'Dónde', when: 'Hora', checks: ['No necesita seguro médico', 'No necesita cita', 'Todos son bienvenidos'],
+            foot: 'Gratis y confidencial. Venga en cualquier momento durante el horario.' },
+    };
+
+    const VAN_SVG = `<svg viewBox="0 0 120 64" width="150" height="80" aria-hidden="true"><rect x="4" y="10" width="78" height="40" rx="6" fill="#fff"/><path d="M82 20h18l14 16v14H82z" fill="#fff"/><path d="M87 24h11l9 11H87z" fill="#0f766e"/><rect x="32" y="20" width="22" height="22" rx="3" fill="#ef4444"/><rect x="40" y="23" width="6" height="16" fill="#fff"/><rect x="35" y="28" width="16" height="6" fill="#fff"/><circle cx="26" cy="52" r="9" fill="#134e4a" stroke="#fff" stroke-width="3"/><circle cx="96" cy="52" r="9" fill="#134e4a" stroke="#fff" stroke-width="3"/></svg>`;
+
+    function posterHtml(p, lang, time, spot) {
+      const t = POSTER_TEXT[lang], d = p[lang];
+      const line = '<span class="blank"></span>';
+      return `<section class="poster ${lang}">
+        <header><div><div class="kicker">${t.kicker}</div><h1>${t.title}</h1></div>${VAN_SVG}</header>
+        <div class="tests">${t.tests}</div>
+        ${d.lead ? `<div class="lead">${esc(d.lead)} ${esc(d.extra)}</div>` : ''}
+        <div class="date"><div class="wd">${esc(d.weekday)}</div><div class="md">${esc(d.month_day)}</div></div>
+        <div class="info">
+          <div><span class="lbl">${t.where}</span><span class="val">${spot ? esc(spot) + '<br>' : line + '<br>'}<span class="hood">${esc(p.place)}</span></span></div>
+          <div><span class="lbl">${t.when}</span><span class="val">${time ? esc(time) : line}</span></div>
+        </div>
+        <ul class="checks">${t.checks.map(c => `<li><span>✓</span>${c}</li>`).join('')}</ul>
+        <footer>${t.foot}</footer>
+      </section>`;
+    }
+
+    const POSTER_CSS = `
+      @page { size: letter; margin: 0; }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body { font-family: "Helvetica Neue", Arial, sans-serif; color: #0f172a; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .poster { width: 8.5in; height: 11in; display: flex; flex-direction: column; page-break-after: always; break-after: page; overflow: hidden; background: #fffbeb; }
+      .poster:last-child { page-break-after: auto; break-after: auto; }
+      header { background: #0f766e; color: #fff; padding: .45in .6in .35in; gap: 12pt; display: flex; justify-content: space-between; align-items: flex-end; border-bottom: .14in solid #f59e0b; }
+      .kicker { text-transform: uppercase; letter-spacing: .18em; font-size: 15pt; font-weight: 700; color: #99f6e4; margin-bottom: 8pt; }
+      h1 { font-size: 52pt; line-height: .95; font-weight: 900; letter-spacing: -.01em; white-space: nowrap; }
+      .es h1 { font-size: 44pt; }
+      .tests { margin: .28in .6in 0; font-size: 17pt; font-weight: 700; color: #115e59; }
+      .lead { margin: .18in .6in 0; background: #fee2e2; border-left: 10pt solid #ef4444; padding: 10pt 14pt; font-size: 15pt; font-weight: 600; color: #7f1d1d; }
+      .date { margin: .28in .6in 0; background: #f59e0b; color: #1c1917; border-radius: 18pt; padding: .18in .4in; text-align: center; }
+      .wd { font-size: 24pt; font-weight: 800; text-transform: uppercase; letter-spacing: .12em; }
+      .md { font-size: 64pt; font-weight: 900; line-height: 1; }
+      .info { margin: .28in .6in 0; display: grid; gap: 12pt; }
+      .info > div { display: flex; gap: 16pt; align-items: baseline; }
+      .lbl { flex: 0 0 1.25in; font-size: 16pt; font-weight: 800; text-transform: uppercase; color: #0f766e; letter-spacing: .08em; }
+      .val { font-size: 22pt; font-weight: 700; flex: 1; }
+      .hood { font-size: 16pt; font-weight: 600; color: #475569; }
+      .blank { display: inline-block; width: 100%; border-bottom: 2.5pt solid #0f172a; height: 26pt; }
+      .checks { list-style: none; margin: .28in .6in .25in; display: grid; gap: 8pt; }
+      .checks li { font-size: 19pt; font-weight: 700; display: flex; align-items: center; gap: 12pt; }
+      .checks span { display: inline-flex; align-items: center; justify-content: center; width: 30pt; height: 30pt; border-radius: 50%; background: #0f766e; color: #fff; font-size: 17pt; }
+      footer { margin-top: auto; background: #134e4a; color: #ccfbf1; padding: .25in .6in; font-size: 14pt; font-weight: 600; }
+      @media screen { body { background: #e2e8f0; } .poster { margin: 20px auto; box-shadow: 0 4px 18px rgba(0,0,0,.2); } }
+    `;
+
+    function exportPosters() {
+      const pages = [];
+      posterPages.forEach((p, i) => {
+        const time = document.getElementById('pTime' + i).value.trim();
+        const spot = document.getElementById('pSpot' + i).value.trim();
+        posterLangs(p).forEach(l => pages.push(posterHtml(p, l, time, spot)));
+      });
+      const doc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Van posters</title><style>${POSTER_CSS}</style></head><body>${pages.join('')}</body></html>`;
+      let frame = document.getElementById('posterFrame');
+      if (frame) frame.remove();
+      frame = document.createElement('iframe');
+      frame.id = 'posterFrame';
+      frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+      document.body.appendChild(frame);
+      frame.onload = () => setTimeout(() => { frame.contentWindow.focus(); frame.contentWindow.print(); }, 300);
+      frame.srcdoc = doc;
     }
 
     function copyDeliverable() {
       if (currentDeliverables) navigator.clipboard.writeText(currentDeliverables[activeDeliverable] || '');
     }
 
-    openTab('whynot', false);
+    openTab('summary', false);
   </script>
 </body>
 </html>
